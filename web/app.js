@@ -74,8 +74,7 @@ function Toasts() {
 			${t.body ? html`<div class="small muted ellipsis toast-body">${t.body}</div>` : null}
 		</div>`;
 	};
-	return html`<div class="toast-stack">${toasts.filter((t) => !t.local).map(card)}</div>
-		<div class="toast-stack center">${toasts.filter((t) => t.local).map(card)}</div>`;
+	return html`<div class="toast-stack">${toasts.map(card)}</div>`;
 }
 
 function Shell() {

@@ -265,6 +265,100 @@ test("notes reach an agent whichever path spells the repo", async () => {
 	}
 });
 
+test("tasks carry what agents learned onto the graph, and the user's content stays marked as theirs", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-hub-task-knowledge-"));
+	const hub = createHub({ port: 0, stateFile: join(dir, "state.json"), silent: true, discover: () => [] });
+	const port = await hub.listen();
+	const call = async (token, method, path, body) => (await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { "x-hub-token": token, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined })).json();
+	const human = (...args) => call(hub.humanToken, ...args);
+	const agent = (...args) => call(hub.token, ...args);
+	const repo = join(workspace, "orders-api");
+	try {
+		await human("POST", "/api/knowledge/repos", { path: repo });
+		const deadline = Date.now() + 8000;
+		while (hub.store.all("repos")[0]?.status !== "ready" && Date.now() < deadline) await new Promise((r) => setTimeout(r, 30));
+		await agent("POST", "/api/sessions/register", { id: "a1", name: "orders", cwd: repo, repoRoot: repo });
+		const { task } = await human("POST", "/api/tasks", { title: "Wire order events", owner: "a1", status: "doing" });
+		const { task: other } = await human("POST", "/api/tasks", { title: "Unrelated", status: "todo" });
+		const tagged = await agent("POST", "/api/knowledge/notes", { sessionId: "a1", target: "src/routes.rs", text: "Routes are registered in serve()" });
+		assert.equal(tagged.note.taskId, task.id);
+		const done = await agent("PATCH", `/api/tasks/${task.id}`, {
+			sessionId: "a1",
+			status: "done",
+			learned: [{ target: "src/events.rs", text: "order_created publishes orders.created" }, { target: "missing/file.rs", text: "x" }],
+			links: [{ from: "src/routes.rs", to: "src/events.rs", label: "emits an event after create" }],
+		});
+		assert.equal(done.task.status, "done");
+		assert.equal(done.knowledge.added, 2);
+		assert.equal(done.knowledge.recorded, 3);
+		assert.match(done.knowledge.errors[0], /missing\/file.rs/);
+		const learned = await agent("GET", `/api/tasks/${task.id}/knowledge`);
+		assert.deepEqual(learned.items.map((item) => item.kind), ["note", "note", "link"]);
+		assert.equal((await agent("PATCH", `/api/tasks/${other.id}`, { sessionId: "a1", status: "done" })).knowledge.recorded, 0);
+		const key = hub.store.all("repos")[0].id;
+		const drawn = await human("POST", "/api/knowledge/links", { from: `file:${key}:src/events.rs`, to: `file:${key}:src/main.rs`, label: "started from main" });
+		assert.equal(drawn.link.by, "human");
+		assert.equal(drawn.link.taskId, undefined);
+		await human("POST", "/api/knowledge/notes", { target: `file:${key}:src/events.rs`, text: "Keep event names stable" });
+		const view = await human("GET", `/api/knowledge/view?focus=${encodeURIComponent(`dir:${key}:src`)}`);
+		const userEdge = view.edges.find((edge) => edge.kind === "drawn");
+		const agentEdge = view.edges.find((edge) => edge.kind === "link");
+		assert.match(userEdge.sentence, /drawn by the user/);
+		assert.deepEqual(userEdge.authors, [{ name: "you", human: true }]);
+		assert.deepEqual(agentEdge.authors, [{ name: "orders", human: false, taskId: task.id }]);
+		const events = view.nodes.find((node) => node.label === "events.rs");
+		assert.equal(events.notes, 2);
+		assert.equal(events.userNotes, 1);
+		const brief = await agent("GET", `/api/knowledge/brief?path=${encodeURIComponent(repo)}`);
+		assert.equal(brief.notes.find((note) => note.text === "Keep event names stable").fromUser, true);
+		assert.equal(brief.notes.find((note) => note.text.startsWith("order_created")).fromUser, false);
+		const context = await agent("GET", "/api/knowledge/context?session=a1&target=src/events.rs");
+		assert.match(context.text, /Keep event names stable \(from the user\)/);
+	} finally {
+		await hub.close();
+	}
+});
+
+test("the model picked for all agents or for one reaches the agent", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-hub-models-"));
+	const hub = createHub({ port: 0, stateFile: join(dir, "state.json"), silent: true, discover: () => [] });
+	const port = await hub.listen();
+	const call = async (token, method, path, body) => (await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { "x-hub-token": token, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined })).json();
+	const models = [{ id: "acme/quick", name: "Quick" }, { id: "acme/deep", name: "Deep" }];
+	const received = [];
+	const controller = new AbortController();
+	try {
+		await call(hub.token, "POST", "/api/sessions/register", { id: "m1", cwd: dir, model: "acme/quick", models });
+		assert.deepEqual(hub.store.get("sessions", "m1").models, models);
+		const res = await fetch(`http://127.0.0.1:${port}/api/sessions/m1/channel`, { headers: { "x-hub-token": hub.token }, signal: controller.signal });
+		void (async () => {
+			const decoder = new TextDecoder();
+			for await (const chunk of res.body) for (const line of decoder.decode(chunk).split("\n")) if (line.startsWith("data:")) received.push(JSON.parse(line.slice(5)));
+		})().catch(() => {});
+		const next = async (type) => {
+			const deadline = Date.now() + 3000;
+			while (Date.now() < deadline) {
+				const index = received.findIndex((message) => message.type === type);
+				if (index >= 0) return received.splice(index, 1)[0];
+				await new Promise((r) => setTimeout(r, 20));
+			}
+			return undefined;
+		};
+		assert.equal((await call(hub.token, "POST", "/api/sessions/m1/model", { model: "acme/deep" })).error, "this action needs the human dashboard token");
+		await call(hub.humanToken, "POST", "/api/sessions/m1/model", { model: "acme/deep" });
+		assert.deepEqual(await next("model"), { type: "model", model: "acme/deep" });
+		await call(hub.token, "POST", "/api/sessions/m1/state", { model: "acme/deep" });
+		await call(hub.humanToken, "PUT", "/api/config", { models: { default: "acme/quick" } });
+		await next("config");
+		assert.equal(await next("model"), undefined);
+		await call(hub.humanToken, "POST", "/api/sessions/m1/model", { model: "" });
+		assert.deepEqual(await next("model"), { type: "model", model: "acme/quick" });
+	} finally {
+		controller.abort();
+		await hub.close();
+	}
+});
+
 test("complex reviews get a diagram from the code when the agent is away", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-hub-explain-"));
 	const hub = createHub({ port: 0, stateFile: join(dir, "state.json"), silent: true, discover: () => [] });

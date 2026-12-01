@@ -182,22 +182,59 @@ export function createKnowledge({ store, dir, pathKey, log = () => {} }) {
 		return { by: "human", byName: "you" };
 	}
 
-	function addNote({ target, text, role, session, name }) {
+	function activeTaskOf(session) {
+		if (!session) return undefined;
+		return store
+			.all("tasks")
+			.filter((task) => task.owner === session.id && ["doing", "review"].includes(task.status))
+			.sort((a, b) => (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0))[0]?.id;
+	}
+
+	function taskFor(taskId, role, session) {
+		if (taskId && store.get("tasks", taskId)) return { taskId };
+		const active = role === "agent" ? activeTaskOf(session) : undefined;
+		return active ? { taskId: active } : {};
+	}
+
+	function learnedFor(taskId) {
+		const current = currentModel();
+		const where = (id) => current.nodes.get(id)?.path || current.nodes.get(id)?.label || id;
+		return [
+			...store.all("notes").filter((note) => note.taskId === taskId).map((note) => ({ kind: "note", id: note.id, target: note.target, where: where(note.target), text: note.text, byName: note.byName, createdAt: note.createdAt })),
+			...store.all("graphLinks").filter((link) => link.taskId === taskId).map((link) => ({ kind: "link", id: link.id, target: link.from, where: `${where(link.from)} → ${where(link.to)}`, text: link.label, byName: link.byName, createdAt: link.createdAt })),
+		].sort((a, b) => a.createdAt - b.createdAt);
+	}
+
+	function recordLearned({ taskId, notes = [], links = [], role, session, name }) {
+		const added = [];
+		const errors = [];
+		for (const item of Array.isArray(notes) ? notes.slice(0, 20) : []) {
+			const result = addNote({ target: item?.target ?? ".", text: item?.text, role, session, name, taskId });
+			result.error ? errors.push(`note on ${item?.target ?? "."}: ${result.error}`) : added.push(result.note);
+		}
+		for (const item of Array.isArray(links) ? links.slice(0, 20) : []) {
+			const result = addLink({ from: item?.from, to: item?.to, label: item?.label, role, session, name, taskId });
+			result.error ? errors.push(`link ${item?.from} → ${item?.to}: ${result.error}`) : added.push(result.link);
+		}
+		return { added, errors };
+	}
+
+	function addNote({ target, text, role, session, name, taskId }) {
 		const body = String(text ?? "").trim();
 		if (!body) return { error: "note text is required", status: 400 };
 		const id = targetFor(target, session);
 		if (!id) return { error: `nothing in the graph matches "${target}"`, status: 404 };
-		return { note: store.upsert("notes", { id: newId("note"), target: id, text: body.slice(0, MAX_NOTE), createdAt: Date.now(), ...authorOf(role, session, name) }) };
+		return { note: store.upsert("notes", { id: newId("note"), target: id, text: body.slice(0, MAX_NOTE), createdAt: Date.now(), ...authorOf(role, session, name), ...taskFor(taskId, role, session) }) };
 	}
 
-	function addLink({ from, to, label, role, session, name }) {
+	function addLink({ from, to, label, role, session, name, taskId }) {
 		const fromId = targetFor(from, session);
 		const toId = targetFor(to, session);
 		const text = String(label ?? "").trim();
 		if (!fromId || !toId) return { error: `could not find ${fromId ? to : from} in the graph`, status: 404 };
 		if (fromId === toId || fromId === ROOT_ID || toId === ROOT_ID) return { error: "a link needs two different nodes", status: 400 };
 		if (!text) return { error: "describe the relationship in label", status: 400 };
-		return { link: store.upsert("graphLinks", { id: newId("link"), from: fromId, to: toId, label: text.slice(0, MAX_LABEL), createdAt: Date.now(), ...authorOf(role, session, name) }) };
+		return { link: store.upsert("graphLinks", { id: newId("link"), from: fromId, to: toId, label: text.slice(0, MAX_LABEL), createdAt: Date.now(), ...authorOf(role, session, name), ...taskFor(taskId, role, session) }) };
 	}
 
 	function describe(target, session) {
@@ -222,7 +259,7 @@ export function createKnowledge({ store, dir, pathKey, log = () => {} }) {
 			.filter((note) => shared(note) || note.target === prefix[0] || prefix.slice(1).some((p) => note.target.startsWith(p)))
 			.sort((a, b) => b.createdAt - a.createdAt)
 			.slice(0, 8)
-			.map((note) => ({ where: shared(note) ? "workspace" : current.nodes.get(note.target)?.path || repo.name, text: note.text.slice(0, 300), by: note.byName }));
+			.map((note) => ({ where: shared(note) ? "workspace" : current.nodes.get(note.target)?.path || repo.name, text: note.text.slice(0, 300), by: note.byName, fromUser: note.by === "human" }));
 	}
 
 	function diagramFor(files, path) {
@@ -239,5 +276,5 @@ export function createKnowledge({ store, dir, pathKey, log = () => {} }) {
 		timers.clear();
 	}
 
-	return { addRepo, removeRepo, scan, schedule, touchPath, view, search: (query) => searchNodes(currentModel(), query), repoOf: (id) => currentModel().nodes.get(id)?.repo, labelOf: (id) => currentModel().nodes.get(id)?.label, addNote, addLink, describe, briefForPath, notesForPrompt, diagramFor, targetFor, repoForPath, writeDocs, close, dir };
+	return { addRepo, removeRepo, scan, schedule, touchPath, view, search: (query) => searchNodes(currentModel(), query), repoOf: (id) => currentModel().nodes.get(id)?.repo, labelOf: (id) => currentModel().nodes.get(id)?.label, addNote, addLink, recordLearned, learnedFor, describe, briefForPath, notesForPrompt, diagramFor, targetFor, repoForPath, writeDocs, close, dir };
 }

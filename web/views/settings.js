@@ -1,7 +1,7 @@
 import { html, useEffect, useState } from "../vendor/preact-htm.js";
 import { api, sorted, useStore } from "../lib/store.js";
 import { Stat, Empty, Status, Switch, colorOf, navigate, sessionName, timeAgo, useTick } from "../lib/util.js";
-import { ReviewModeToggle } from "./agents.js";
+import { ReviewModeToggle, knownModels } from "./agents.js";
 
 const NOTIFICATION_KINDS = [
 	{ kind: "review", label: "Diff reviews" },
@@ -24,6 +24,7 @@ function withDefaults(config) {
 	base.prPollSeconds ??= 90;
 	base.openBrowserOnReview ??= true;
 	base.piCommand ??= "pi";
+	base.models = { default: "", ...(base.models ?? {}) };
 	return base;
 }
 
@@ -194,6 +195,7 @@ export function SettingsView() {
 	const rules = draft.review.autoApprove;
 	const sessions = sorted(state.sessions, "lastSeen", true).sort((a, b) => Number(b.online) - Number(a.online));
 	const hub = state.hub ?? {};
+	const models = knownModels([...state.sessions.values()]);
 
 	return html`<div class="page">
 		<div class="page-head">
@@ -241,6 +243,17 @@ export function SettingsView() {
 				<${Switch} on=${draft.review.lookahead !== false} onChange=${(v) => update((d) => (d.review.lookahead = v))} label="Let agents prepare the next change while you review" />
 				<${Switch} on=${draft.review.explainDiagrams !== false} onChange=${(v) => update((d) => (d.review.explainDiagrams = v))} label="Draw a Mermaid diagram explaining complex changes" />
 				<${Switch} on=${draft.openBrowserOnReview !== false} onChange=${(v) => update((d) => (d.openBrowserOnReview = v))} label="Open the browser when a review arrives" />
+			<//>
+
+			<${Section} title="Models" sub="The model every agent uses. An agent's own page can override it.">
+				<label class="row small" style="gap:10px">
+					<span style="flex:1">Model for all agents</span>
+					<select class="input" style="max-width:320px" aria-label="Model for all agents" value=${draft.models.default} onChange=${(e) => update((d) => (d.models.default = e.target.value))}>
+						<option value="">Keep each agent's own model</option>
+						${(models.some((m) => m.id === draft.models.default) || !draft.models.default ? models : [{ id: draft.models.default }, ...models]).map((model) => html`<option value=${model.id}>${model.id}</option>`)}
+					</select>
+				</label>
+				<div class="tiny faint">${models.length ? `${models.length} models reported by connected agents. Agents without a key for the chosen model keep their own and show an error.` : "Models appear here once an agent connects."}</div>
 			<//>
 
 			<${Section} title="Summaries" sub="Ask agents to summarize their run when they finish">

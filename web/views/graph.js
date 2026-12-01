@@ -13,11 +13,24 @@ const EDGE_KINDS = [
 	{ kind: "package", label: "Packages" },
 	{ kind: "store", label: "Data stores" },
 	{ kind: "import", label: "Imports" },
-	{ kind: "link", label: "Noted links" },
+	{ kind: "link", label: "Noted by agents" },
+	{ kind: "drawn", label: "Drawn by you" },
 ];
 const KIND_LABEL = { workspace: "workspace", repo: "repository", domain: "domain", file: "file", symbol: "symbol", store: "data store", external: "external service" };
 const KIND_MARK = { repo: "R", domain: "D", file: "F", symbol: "ƒ", store: "DB", external: "↗", workspace: "W" };
 const CONFIDENCE = { confirmed: "matched in code", likely: "likely", possible: "possible, several candidates", stated: "stated by a person or agent" };
+
+function TaskChip({ id }) {
+	const task = useStore().tasks.get(id);
+	if (!task) return null;
+	return html`<a class="pill task-chip" href="#/tasks" title=${`Recorded while working on "${task.title}"`}>☐ ${clip(task.title || "task", 28)}</a>`;
+}
+
+function Author({ by, name }) {
+	if (by === "human") return html`<span class="pill author-chip mine">✎ You</span>`;
+	const session = sessionOf(by);
+	return html`<span class="pill author-chip" style=${`--c:${colorOf(session ?? by)}`}><span class="author-dot"></span>${session ? sessionName(session) : (name ?? "agent")}</span>`;
+}
 
 function graphHref(id) {
 	return id === ROOT ? "#/graph" : `#/graph/${encodeURIComponent(id)}`;
@@ -34,8 +47,9 @@ function fitCamera(layout, box) {
 	return { k, x: (box.width - layout.width * k) / 2, y: (box.height - layout.height * k) / 2 };
 }
 
-function GraphNode({ node, selected, dimmed, onSelect, onOpen }) {
+function GraphNode({ node, selected, dimmed, onSelect, onOpen, onGrab }) {
 	const agents = node.agents ?? [];
+	const agentNotes = (node.notes ?? 0) - (node.userNotes ?? 0);
 	return html`<g
 		class=${`gnode kind-${node.kind} ${node.ghost ? "ghost" : ""} ${node.self ? "self" : ""} ${selected ? "selected" : ""} ${dimmed ? "dimmed" : ""}`}
 		transform=${`translate(${node.x} ${node.y})`}
@@ -43,6 +57,7 @@ function GraphNode({ node, selected, dimmed, onSelect, onOpen }) {
 		tabindex="0"
 		role="button"
 		aria-label=${`${KIND_LABEL[node.kind] ?? node.kind} ${node.label}, ${node.sub}${node.drillable ? ", double click to zoom in" : ""}`}
+		onPointerDown=${(e) => onGrab(e, node)}
 		onClick=${(e) => (e.stopPropagation(), onSelect(node.id))}
 		onDblClick=${(e) => (e.stopPropagation(), node.drillable && onOpen(node.id))}
 		onKeyDown=${(e) => {
@@ -56,7 +71,8 @@ function GraphNode({ node, selected, dimmed, onSelect, onOpen }) {
 		<text class="gnode-mark" x=${NODE_WIDTH - 12} y="20" text-anchor="end">${KIND_MARK[node.kind] ?? ""}</text>
 		<text class="gnode-label" x="20" y="26">${clip(node.label, node.kind === "symbol" ? 24 : 22)}</text>
 		<text class="gnode-sub" x="20" y="45">${clip(node.sub, 26)}</text>
-		${node.notes ? html`<g transform=${`translate(${NODE_WIDTH - 30} 34)`}><rect class="gnode-badge" width="20" height="16" rx="5" /><text class="gnode-badge-text" x="10" y="12" text-anchor="middle">${node.notes}</text></g>` : null}
+		${agentNotes > 0 ? html`<g transform=${`translate(${NODE_WIDTH - 30} 34)`}><title>${agentNotes} note${agentNotes === 1 ? "" : "s"} from agents</title><rect class="gnode-badge" width="20" height="16" rx="5" /><text class="gnode-badge-text" x="10" y="12" text-anchor="middle">${agentNotes}</text></g>` : null}
+		${node.userNotes ? html`<g transform=${`translate(${NODE_WIDTH - (agentNotes > 0 ? 54 : 30)} 34)`}><title>${node.userNotes} note${node.userNotes === 1 ? "" : "s"} from you</title><rect class="gnode-badge mine" width="20" height="16" rx="5" /><text class="gnode-badge-text" x="10" y="12" text-anchor="middle">${node.userNotes}</text></g>` : null}
 		${agents.slice(0, 4).map((id, index) => html`<circle class="gnode-agent" cx=${20 + index * 13} cy=${NODE_HEIGHT} r="5" style=${`fill:${colorOf(id)}`}><title>${sessionName(sessionOf(id))} is working here</title></circle>`)}
 	</g>`;
 }
@@ -72,9 +88,10 @@ function GraphEdge({ edge, selected, dimmed, showLabel, onSelect }) {
 	</g>`;
 }
 
-function Canvas({ view, filters, selection, onSelect, onOpen, onUp, control }) {
+function Canvas({ view, filters, selection, onSelect, onOpen, onUp, control, drawing, onToggleDraw, onDraw }) {
 	const box = useRef();
 	const world = useRef();
+	const draftLine = useRef();
 	const camera = useRef({ k: 1, x: 0, y: 0 });
 	const goal = useRef({ k: 1, x: 0, y: 0 });
 	const fitScale = useRef(1);
@@ -240,6 +257,43 @@ function Canvas({ view, filters, selection, onSelect, onOpen, onUp, control }) {
 		addEventListener("pointermove", drag);
 		addEventListener("pointerup", stop);
 	};
+	const toWorld = (clientX, clientY) => {
+		const rect = box.current.getBoundingClientRect();
+		const { k, x, y } = camera.current;
+		return { x: (clientX - rect.left - x) / k, y: (clientY - rect.top - y) / k };
+	};
+	const nodeAt = (clientX, clientY) => document.elementFromPoint(clientX, clientY)?.closest?.("[data-node]");
+	const grab = (event, node) => {
+		if (event.button !== 0 || !(drawing || event.shiftKey) || node.ghost) return;
+		event.stopPropagation();
+		event.preventDefault();
+		const line = draftLine.current;
+		const startX = node.x + NODE_WIDTH / 2;
+		const startY = node.y + NODE_HEIGHT / 2;
+		let lit = null;
+		const light = (el) => {
+			if (lit === el) return;
+			lit?.classList.remove("drop-target");
+			lit = el && el.dataset.node !== node.id ? el : null;
+			lit?.classList.add("drop-target");
+		};
+		const track = (e) => {
+			const point = toWorld(e.clientX, e.clientY);
+			line.setAttribute("d", `M${startX} ${startY} L${point.x} ${point.y}`);
+			line.style.display = "";
+			light(nodeAt(e.clientX, e.clientY));
+		};
+		const stop = (e) => {
+			removeEventListener("pointermove", track);
+			removeEventListener("pointerup", stop);
+			line.style.display = "none";
+			const target = nodeAt(e.clientX, e.clientY)?.dataset.node;
+			light(null);
+			if (target && target !== node.id) onDraw({ from: node.id, to: target });
+		};
+		addEventListener("pointermove", track);
+		addEventListener("pointerup", stop);
+	};
 	const zoomButton = (factor) => {
 		const el = box.current;
 		zoomAt(factor, el.clientWidth / 2, el.clientHeight / 2);
@@ -247,14 +301,15 @@ function Canvas({ view, filters, selection, onSelect, onOpen, onUp, control }) {
 	const active = selection?.type === "edge" ? edges.find((edge) => edge.id === selection.id) : null;
 	const related = selection?.type === "node" ? new Set([selection.id, ...edges.filter((edge) => edge.from === selection.id || edge.to === selection.id).flatMap((edge) => [edge.from, edge.to])]) : active ? new Set([active.from, active.to]) : null;
 	const edgeOn = (edge) => (selection?.type === "node" ? edge.from === selection.id || edge.to === selection.id : selection?.type === "edge" ? edge.id === selection.id : true);
-	return html`<div class="graph-canvas" ref=${box} onPointerDown=${startPan} onClick=${() => onSelect(null)}>
+	return html`<div class=${`graph-canvas ${drawing ? "drawing" : ""}`} ref=${box} onPointerDown=${startPan} onClick=${() => onSelect(null)}>
 		<svg width="100%" height="100%" class="graph-svg" aria-label=${`Graph of ${view.focus.label}`}>
 			<defs>
 				${EDGE_KINDS.map(({ kind }) => html`<marker id=${`arrow-${kind}`} class=${`arrow kind-${kind}`} viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L8 4 L0 8 z" /></marker>`)}
 			</defs>
 			<g ref=${world}>
 				${layout.edges.map((edge) => html`<${GraphEdge} key=${edge.id} edge=${edge} selected=${selection?.id === edge.id} dimmed=${!edgeOn(edge)} showLabel=${layout.edges.length <= 12 || edgeOn(edge) && Boolean(selection)} onSelect=${(id) => onSelect({ type: "edge", id })} />`)}
-				${layout.nodes.map((node) => html`<${GraphNode} key=${node.id} node=${node} selected=${selection?.id === node.id} dimmed=${related ? !related.has(node.id) : false} onSelect=${(id) => onSelect({ type: "node", id })} onOpen=${onOpen} />`)}
+				${layout.nodes.map((node) => html`<${GraphNode} key=${node.id} node=${node} selected=${selection?.id === node.id} dimmed=${related ? !related.has(node.id) : false} onSelect=${(id) => onSelect({ type: "node", id })} onOpen=${onOpen} onGrab=${grab} />`)}
+				<path ref=${draftLine} class="gdraft" style="display:none" marker-end="url(#arrow-drawn)" />
 			</g>
 		</svg>
 		${!layout.nodes.length ? html`<div class="graph-hint">Nothing to show at this level.</div>` : null}
@@ -262,8 +317,9 @@ function Canvas({ view, filters, selection, onSelect, onOpen, onUp, control }) {
 			<button class="btn sm icon" title="Zoom in" aria-label="Zoom in" onClick=${() => zoomButton(1.25)}>+</button>
 			<button class="btn sm icon" title="Zoom out" aria-label="Zoom out" onClick=${() => zoomButton(0.8)}>−</button>
 			<button class="btn sm" title="Fit to screen (f)" onClick=${() => fit()}>Fit</button>
+			<button class=${`btn sm draw-toggle ${drawing ? "on" : ""}`} aria-pressed=${drawing} title="Draw a link between two boxes (d)" onClick=${onToggleDraw}>✎ ${drawing ? "Drawing" : "Draw link"}</button>
 		</div>
-		<div class="graph-help tiny faint">Scroll into a box to zoom through it · scroll out to go up · double-click to open</div>
+		<div class="graph-help tiny faint">${drawing ? "Drag from one box to another to link them · click a box to leave a note · Esc to stop" : "Scroll into a box to zoom through it · scroll out to go up · double-click to open · shift-drag between boxes to link them"}</div>
 	</div>`;
 }
 
@@ -328,16 +384,17 @@ function NotesSection({ targetId, label }) {
 	return html`<div class="inspect-section">
 		<h4>Notes</h4>
 		${notes.map(
-			(note) => html`<div class="graph-note" key=${note.id}>
+			(note) => html`<div class=${`graph-note ${note.by === "human" ? "mine" : ""}`} key=${note.id}>
+				<div class="row wrap note-head"><${Author} by=${note.by} name=${note.byName} />${note.taskId ? html`<${TaskChip} id=${note.taskId} />` : null}</div>
 				<${Markdown} text=${note.text} />
 				<div class="row tiny faint">
-					<span>${note.byName ?? "unknown"} · ${timeAgo(note.createdAt)}</span><span class="spacer"></span>
+					<span>${timeAgo(note.createdAt)} ago</span><span class="spacer"></span>
 					<button class="link-btn" onClick=${() => api("DELETE", `/api/knowledge/notes/${encodeURIComponent(note.id)}`)}>remove</button>
 				</div>
 			</div>`,
 		)}
 		<textarea class="input" rows="2" aria-label=${`Add a note about ${label}`} placeholder=${`What should people know about ${clip(label, 24)}?`} value=${text} onInput=${(e) => setText(e.target.value)} onKeyDown=${(e) => e.key === "Enter" && (e.ctrlKey || e.metaKey) && add()}></textarea>
-		<div class="row"><span class="tiny faint">Agents working here see these notes</span><span class="spacer"></span><button class="btn sm" disabled=${!text.trim() || busy} onClick=${add}>Add note</button></div>
+		<div class="row"><span class="tiny faint">Saved as yours. Agents working here see it, marked as from you</span><span class="spacer"></span><button class="btn sm" disabled=${!text.trim() || busy} onClick=${add}>Add note</button></div>
 	</div>`;
 }
 
@@ -379,6 +436,41 @@ function Connections({ edges, onSelect }) {
 	</div>`;
 }
 
+function LinkComposer({ draft, view, onClose }) {
+	const [label, setLabel] = useState("");
+	const [busy, setBusy] = useState(false);
+	const input = useRef();
+	useEffect(() => input.current?.focus(), []);
+	const name = (id) => view.nodes.find((node) => node.id === id)?.label ?? id;
+	const save = async () => {
+		if (!label.trim() || busy) return;
+		setBusy(true);
+		try {
+			await api("POST", "/api/knowledge/links", { from: draft.from, to: draft.to, label });
+			onClose();
+		} catch (error) {
+			toast({ kind: "error", tone: "bad", title: "Could not add the link", body: error.message });
+			setBusy(false);
+		}
+	};
+	return html`<div class="card glossy link-composer" role="dialog" aria-label="New link" onPointerDown=${(e) => e.stopPropagation()} onClick=${(e) => e.stopPropagation()}>
+		<div class="row small"><span class="pill author-chip mine">✎ You</span><span class="ellipsis"><b>${name(draft.from)}</b> → <b>${name(draft.to)}</b></span></div>
+		<input
+			ref=${input}
+			class="input"
+			aria-label="How they relate"
+			placeholder="How do they relate? e.g. replays failed orders nightly"
+			value=${label}
+			onInput=${(e) => setLabel(e.target.value)}
+			onKeyDown=${(e) => {
+				if (e.key === "Enter") save();
+				if (e.key === "Escape") (e.stopPropagation(), onClose());
+			}}
+		/>
+		<div class="row"><span class="tiny faint">Agents see this marked as drawn by you</span><span class="spacer"></span><button class="btn sm ghost" onClick=${onClose}>Cancel</button><button class="btn sm primary" disabled=${!label.trim() || busy} onClick=${save}>Add link</button></div>
+	</div>`;
+}
+
 function EdgeInspector({ edge, view, onBack }) {
 	const openEvidence = (item) => {
 		if (item.line && item.repo) navigate(graphHref(`file:${item.repo}:${item.file}`));
@@ -389,14 +481,15 @@ function EdgeInspector({ edge, view, onBack }) {
 		<div class="row wrap"><span class=${`pill edge-pill kind-${edge.kind}`}>${EDGE_KINDS.find((k) => k.kind === edge.kind)?.label ?? edge.kind}</span><span class="pill">${CONFIDENCE[edge.confidence] ?? edge.confidence}</span></div>
 		<h3 class="inspect-title">${nodeLabel(edge.from)} → ${nodeLabel(edge.to)}</h3>
 		<div class="small">${edge.sentence}</div>
+		${edge.authors?.length ? html`<div class="row wrap">${edge.authors.map((author) => html`<${Author} by=${author.human ? "human" : undefined} name=${author.name} />${author.taskId ? html`<${TaskChip} id=${author.taskId} />` : null}`)}</div>` : null}
 		${edge.details?.length
 			? html`<div class="inspect-section"><h4>${edge.kind === "import" ? "What is used" : "What travels here"}</h4>${edge.details.map((detail) => html`<code class="detail-chip">${detail}</code>`)}</div>`
 			: null}
-		<div class="inspect-section">
+		${edge.confidence === "stated" ? null : html`<div class="inspect-section">
 			<h4>Found in</h4>
 			${edge.evidence.map((item) => (item.line && item.repo ? html`<button class="evidence mono tiny" onClick=${() => openEvidence(item)}>${item.file}:${item.line}</button>` : html`<div class="evidence mono tiny">${item.file}</div>`))}
 			${edge.count > edge.evidence.length ? html`<div class="tiny faint">and ${edge.count - edge.evidence.length} more</div>` : null}
-		</div>
+		</div>`}
 		${edge.linkIds?.length ? html`<button class="btn sm" onClick=${() => Promise.all(edge.linkIds.map((id) => api("DELETE", `/api/knowledge/links/${encodeURIComponent(id)}`))).then(onBack)}>Remove this link</button>` : null}
 	</div>`;
 }
@@ -477,6 +570,8 @@ export function GraphView({ focus }) {
 	const [selection, setSelection] = useState(null);
 	const [hiddenKinds, setHiddenKinds] = useState(() => new Set());
 	const [diagram, setDiagram] = useState(false);
+	const [drawing, setDrawing] = useState(false);
+	const [linkDraft, setLinkDraft] = useState(null);
 	const searchRef = useRef();
 	const repos = [...state.repos.values()];
 	const revision = `${repos.map((r) => `${r.id}:${r.scannedAt ?? 0}`).join(",")}|${state.notes.size}|${state.graphLinks.size}|${[...state.sessions.values()].filter((s) => s.online).length}`;
@@ -510,7 +605,8 @@ export function GraphView({ focus }) {
 		const onKey = (e) => {
 			if (isTyping(e) || e.ctrlKey || e.metaKey || e.altKey) return;
 			if (e.key === "/") (e.preventDefault(), searchRef.current?.focus());
-			else if (e.key === "Escape") setSelection(null);
+			else if (e.key === "d") setDrawing((on) => !on);
+			else if (e.key === "Escape") (setSelection(null), setDrawing(false), setLinkDraft(null));
 			else if (e.key === "Backspace") (e.preventDefault(), goUp());
 		};
 		addEventListener("keydown", onKey);
@@ -549,7 +645,8 @@ export function GraphView({ focus }) {
 					</div>
 					<div class="graph-body">
 						<div class="card graph-card">
-							<${Canvas} view=${view} filters=${filters} selection=${selection} onSelect=${setSelection} onOpen=${open} onUp=${goUp} control=${canvas} />
+							<${Canvas} view=${view} filters=${filters} selection=${selection} onSelect=${setSelection} onOpen=${open} onUp=${goUp} control=${canvas} drawing=${drawing} onToggleDraw=${() => setDrawing((on) => !on)} onDraw=${setLinkDraft} />
+							${linkDraft ? html`<${LinkComposer} key=${`${linkDraft.from}|${linkDraft.to}`} draft=${linkDraft} view=${view} onClose=${() => setLinkDraft(null)} />` : null}
 						</div>
 						<${Inspector} view=${view} selection=${selection} onSelect=${setSelection} onOpen=${open} onShowDiagram=${() => setDiagram(true)} />
 					</div>`

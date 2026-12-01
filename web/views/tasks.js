@@ -4,6 +4,41 @@ import { api, sessionOf, sorted, useStore } from "../lib/store.js";
 import { Empty, Modal, SessionChip, colorOf, sessionName, timeAgo, useTick } from "../lib/util.js";
 import { SpawnDialog } from "./agents.js";
 
+function learnedCount(state, taskId) {
+	let count = 0;
+	for (const note of state.notes.values()) if (note.taskId === taskId) count++;
+	for (const link of state.graphLinks.values()) if (link.taskId === taskId) count++;
+	return count;
+}
+
+function TaskKnowledge({ task }) {
+	const state = useStore();
+	const count = learnedCount(state, task.id);
+	const [items, setItems] = useState([]);
+	useEffect(() => {
+		let alive = true;
+		api("GET", `/api/tasks/${encodeURIComponent(task.id)}/knowledge`)
+			.then((data) => alive && setItems(data.items ?? []))
+			.catch(() => {});
+		return () => {
+			alive = false;
+		};
+	}, [task.id, count]);
+	return html`<div class="col" style="gap:6px">
+		<span class="small muted">On the knowledge graph</span>
+		${items.length
+			? html`<div class="col" style="gap:4px">
+					${items.map(
+						(item) => html`<a class="well small task-learned" key=${item.id} href=${`#/graph/${encodeURIComponent(item.target)}`} title="Open on the graph">
+							<div class="row tiny faint"><span class="pill">${item.kind === "link" ? "↔ link" : "✎ note"}</span><span class="mono ellipsis">${item.where}</span><span class="spacer"></span><span>${item.byName ?? ""}</span></div>
+							<div class="task-learned-text">${item.text}</div>
+						</a>`,
+					)}
+				</div>`
+			: html`<div class="tiny faint">Nothing yet. When an agent finishes this task it records what it learned here, and it shows up on the graph.</div>`}
+	</div>`;
+}
+
 const COLUMNS = [
 	{ status: "todo", label: "To do", icon: "○" },
 	{ status: "doing", label: "Doing", icon: "◐" },
@@ -34,6 +69,7 @@ function TaskCard({ task, tasks, onOpen, onDragState }) {
 	const owner = task.owner ? sessionOf(task.owner) : null;
 	const deps = (task.deps ?? []).filter((d) => tasks.has(d));
 	const openDeps = deps.filter((d) => tasks.get(d)?.status !== "done").length;
+	const learned = learnedCount(useStore(), task.id);
 	return html`<div
 		class="card task-card"
 		data-m=${`task-${task.id}`}
@@ -55,6 +91,7 @@ function TaskCard({ task, tasks, onOpen, onDragState }) {
 			<span class="spacer"></span>
 			${deps.length ? html`<span class=${`pill ${openDeps ? "" : "ok"}`} title=${`${deps.length} dependenc${deps.length === 1 ? "y" : "ies"}, ${deps.length - openDeps} done`}>⇠ ${deps.length - openDeps}/${deps.length}</span>` : null}
 			${task.notes?.length ? html`<span class="pill" title="notes">✎ ${task.notes.length}</span>` : null}
+			${learned ? html`<span class="pill accent" title=${`${learned} item${learned === 1 ? "" : "s"} recorded on the knowledge graph`}>◎ ${learned}</span>` : null}
 		</div>
 	</div>`;
 }
@@ -361,6 +398,7 @@ function TaskEditor({ task, tasks, onClose }) {
 					</div>
 				</div>`
 			: null}
+		${live ? html`<${TaskKnowledge} task=${live} />` : null}
 		<div class="row">
 			${live ? html`<button class="btn bad" onClick=${remove}>Delete</button>` : null}
 			${live ? html`<button class="btn" title="Launch a new pi agent briefed on this task" onClick=${() => setSpawning(true)}>Spawn agent for this task</button>` : null}

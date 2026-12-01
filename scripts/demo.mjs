@@ -22,6 +22,11 @@ async function call(method, path, body) {
 }
 
 const work = "/home/dev/code";
+const demoModels = [
+	{ id: "anthropic/claude-haiku-5-5", name: "Claude Haiku 5.5" },
+	{ id: "anthropic/claude-opus-5-5", name: "Claude Opus 5.5" },
+	{ id: "anthropic/claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+];
 const sessions = [
 	{ id: "demo-rust", name: "rust", repo: "tung-sahur", branch: "feat/parity-chant", model: "anthropic/claude-opus-5-5", tmuxPane: "%1" },
 	{ id: "demo-api", name: "api", repo: "orders-api", branch: "chore/sdk-bump", model: "anthropic/claude-opus-5-5", tmuxPane: "%3" },
@@ -30,7 +35,7 @@ const sessions = [
 	{ id: "demo-sdk", name: "sdk", repo: "acme-sdk", branch: "main", model: "anthropic/claude-sonnet-5-5", tmuxPane: "%7" },
 ];
 for (const [i, s] of sessions.entries()) {
-	await call("POST", "/api/sessions/register", { ...s, cwd: posix.join(work, s.repo), pid: 1000 + i, platform: "linux" });
+	await call("POST", "/api/sessions/register", { ...s, cwd: posix.join(work, s.repo), pid: 1000 + i, platform: "linux", models: demoModels });
 	await new Promise((r) => setTimeout(r, 3));
 }
 await call("POST", "/api/sessions/demo-web-2/events", {
@@ -224,6 +229,14 @@ await call("POST", "/api/knowledge/notes", { sessionId: "demo-api", target: "ord
 await call("POST", "/api/knowledge/notes", { sessionId: "demo-api", target: "orders-api/src/events.rs", text: "Events are published after the database commit, so consumers can safely re-read the order." });
 await call("POST", "/api/knowledge/notes", { sessionId: "demo-web", target: "storefront-web/src/api", text: "All order traffic goes through here so retries stay in one place." });
 await call("POST", "/api/knowledge/links", { sessionId: "demo-api", from: "billing-worker", to: "orders-api", label: "replays failed charges nightly" });
+await call("PATCH", `/api/tasks/${t1.task.id}`, {
+	sessionId: "demo-sdk",
+	learned: [{ target: "acme-sdk/src/retry.ts", text: "retry() is the only place backoff lives, so every service gets the same policy." }],
+	links: [{ from: "storefront-web", to: "acme-sdk", label: "wraps every order call in retry()" }],
+});
+const asHuman = (path, body) => fetch(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json", "x-hub-token": hub.humanToken }, body: JSON.stringify(body) });
+await asHuman("/api/knowledge/notes", { target: `repo:${repoIds["orders-api"]}`, text: "Ask me before changing the refund flow, finance reads these rows." });
+await asHuman("/api/knowledge/links", { from: `repo:${repoIds["storefront-web"]}`, to: `repo:${repoIds["billing-worker"]}`, label: "shows the charge status from billing" });
 
 const checkoutAfter = 'use crate::db::save_order;\nuse crate::events::order_created;\n\npub fn routes(router: Router) -> Router {\n    router.route("/checkout", post(checkout))\n}\n\npub async fn checkout(cart: Cart) -> Result<Order> {\n    let quote = reqwest::get("https://api.stripe.com/v1/quotes").await?;\n    let order = save_order(cart, quote).await?;\n    bus.publish("orders.checkout");\n    order_created(&order).await;\n    Ok(order)\n}\n';
 const checkout = await call("POST", "/api/reviews", { sessionId: "demo-api", tool: "write", path: "src/checkout.rs", absPath: posix.join(work, "orders-api", "src", "checkout.rs"), isNew: true, oldContent: "", newContent: checkoutAfter, intent: "Adding a **checkout** endpoint that quotes the payment, stores the order and tells the rest of the system." });

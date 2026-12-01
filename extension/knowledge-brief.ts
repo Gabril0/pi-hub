@@ -2,7 +2,7 @@ import { canonicalPath } from "../hub/paths.mjs";
 
 export interface KnowledgeBrief {
 	text: string;
-	notes: Array<{ where: string; text: string; by?: string }>;
+	notes: Array<{ where: string; text: string; by?: string; fromUser?: boolean }>;
 }
 
 export type BriefRequest = (url: string, signal: AbortSignal) => Promise<Partial<KnowledgeBrief>>;

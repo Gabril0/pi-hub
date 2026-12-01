@@ -57,6 +57,8 @@ The Graph page maps the repositories your agents work in and explains how they c
 - **Zoom from systems to functions.** Workspace → repository → domain → file → exported symbols. Scroll into a box or double-click it to go in, scroll out to go back up. Systems outside the current level stay visible at the edges, so you can always see what crosses the boundary.
 - **Real connections, with evidence.** The scanner reads imports, HTTP routes and client calls, pub/sub topics, data store URLs, environment variables and package manifests for JavaScript, TypeScript, Python, Go, Rust and JVM code. Click a connection to see what travels over it and the `file:line` it came from. Matches that are only inferred are marked as likely or possible.
 - **Notes that stay.** You and your agents can pin notes and relationships to any repo, folder, file or symbol. Agents get the notes for their repository at the start of each prompt, and can use the `hub_knowledge` tool or the "Ask an agent to document" button to add more.
+- **Knowledge from tasks.** When an agent finishes a task it records what it learned through `hub_tasks`, and anything it notes while working on a task is tagged with it. The task card counts what it added, the task editor lists it with links into the graph, and an agent that finishes without recording anything is reminded to.
+- **Draw your own.** Press **Draw link** (or `d`, or shift-drag) and drag from one box to another to connect them. Your links and notes are pink, marked "You", and reach agents as coming from you, separate from what agents wrote.
 - **Written down.** Each repository and the whole workspace are kept as Markdown with Mermaid diagrams in `~/.pi/agent/hub/knowledge/`. Nothing is written into your repositories, and `.env` files, keys and credentials in URLs are never recorded.
 - Repositories join automatically when an agent connects, and are rescanned after approved changes. You can also add any folder by hand.
 
@@ -83,6 +85,7 @@ The Graph page maps the repositories your agents work in and explains how they c
 
 - **Tests.** Test commands the agent runs are captured automatically, and you can run them from the hub too. Parsers: cargo, nextest, go (`-v`/`-json`), pytest, jest, vitest, `node --test`. Each run shows new failures, fixed tests, flaky tests, a trend and per-test output.
 - **Tasks.** A kanban board plus a dependency graph. Agents claim and update tasks with `hub_tasks` and get notified when a dependency finishes.
+- **Models.** Settings picks one model for all agents, and each agent page can override it. Agents report the models they have keys for and switch on the spot. One without a key for the choice keeps its own and logs why.
 - **Pull requests.** Uses `gh` to show checks, review decision and mergeability for each agent's branch. PR links an agent writes in a reply, a tool call or `bash` output (for example after `gh pr create`) are watched too, even in other repositories, and so is anything added with `hub_watch_pr`.
 - **Results.** A searchable archive of every run's final answer.
 
@@ -139,7 +142,7 @@ sequenceDiagram
 | `report_progress` | Publish a plan checklist to the dashboard |
 | `hub_agents` | List the other connected agents |
 | `hub_message` | Message another agent (by id, name or color) or `human` |
-| `hub_tasks` | List, create, claim and update shared tasks |
+| `hub_tasks` | List, create, claim and update shared tasks, and record what was learned when finishing one |
 | `hub_knowledge` | Read how a repo, folder or file connects, and record notes and relationships |
 | `hub_watch_pr` | Track PRs by URL or `owner/repo#123`, including other repositories |
 
@@ -181,7 +184,7 @@ Everything else (notification kinds, auto-approve globs, summaries, PR polling, 
 ## Status
 
 - ✅ **Real pi CLI:** `npm run smoke` drives the actual `pi` binary with the extension and a scripted model. The edit is held, approved through the hub, then applied.
-- ✅ **89 automated tests:** approve, partial approve, deny with line comments, approval notes reaching the agent, stale-file guard, ask, revise in place, chat edits that make a new version without deciding, the one-diff-ahead buffer, trust mode, hub restart mid-review, bash changesets with revert, checkpoint mode, PR link watching, workspace slots, process discovery parsing, the knowledge graph at every zoom level, change diagrams, agent-token permission limits, test parsers, security checks.
+- ✅ **95 automated tests:** approve, partial approve, deny with line comments, approval notes reaching the agent, stale-file guard, ask, revise in place, chat edits that make a new version without deciding, the one-diff-ahead buffer, trust mode, hub restart mid-review, bash changesets with revert, checkpoint mode, PR link watching, workspace slots, process discovery parsing, the knowledge graph at every zoom level, task knowledge and user-drawn links, model switching, change diagrams, agent-token permission limits, test parsers, security checks.
 - ⚠️ **Not yet battle-tested** with long real-world sessions on every platform. Bug reports are welcome.
 - **Known limits:**
   - Changes made through `bash` are reviewed after the command runs (as a revertable changeset), not blocked before it. Outside a git repository they are not tracked.

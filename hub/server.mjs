@@ -132,6 +132,7 @@ export const AGENT_ROUTES = new Set([
 	"GET /api/tasks",
 	"POST /api/tasks",
 	"PATCH /api/tasks/:id",
+	"GET /api/tasks/:id/knowledge",
 	"POST /api/tests/ingest",
 	"POST /api/shutdown",
 ]);
@@ -245,8 +246,18 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		);
 	}
 
-	const REGISTER_FIELDS = ["id", "name", "cwd", "repo", "repoRoot", "isGitRepo", "branch", "pid", "host", "platform", "tmuxPane", "tmuxSocket", "termProgram", "model", "sessionFile", "piSessionId", "reviewMode"];
-	const STATE_FIELDS = ["context", "model", "branch", "reviewMode", "name"];
+	const REGISTER_FIELDS = ["id", "name", "cwd", "repo", "repoRoot", "isGitRepo", "branch", "pid", "host", "platform", "tmuxPane", "tmuxSocket", "termProgram", "model", "sessionFile", "piSessionId", "reviewMode", "models"];
+	const STATE_FIELDS = ["context", "model", "models", "branch", "reviewMode", "name"];
+
+	function wantedModel(session) {
+		return session?.modelChoice || config.models?.default || "";
+	}
+
+	function applyModel(sessionId) {
+		const session = store.get("sessions", sessionId);
+		const model = wantedModel(session);
+		if (model && model !== session.model) sendToSession(sessionId, { type: "model", model });
+	}
 
 	function pick(source, keys) {
 		return Object.fromEntries(keys.filter((key) => source?.[key] !== undefined).map((key) => [key, source[key]]));
@@ -774,7 +785,10 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		config = mergeDeep(config, body);
 		saveConfig(config);
 		store.emit({ t: "config", config });
-		for (const sessionId of channels.keys()) sendToSession(sessionId, { type: "config", config });
+		for (const sessionId of channels.keys()) {
+			sendToSession(sessionId, { type: "config", config });
+			applyModel(sessionId);
+		}
 		return { config };
 	});
 
@@ -793,6 +807,7 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		set.add(res);
 		channels.set(params.id, set);
 		markOnline(params.id, true);
+		applyModel(params.id);
 		req.on("close", () => {
 			set.delete(res);
 			if (!set.size) markOnline(params.id, false);
@@ -896,6 +911,12 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		const session = store.patch("sessions", params.id, { reviewMode: body.mode === "checkpoint" ? "checkpoint" : "gate" });
 		if (session) sendToSession(params.id, { type: "mode", mode: session.reviewMode });
 		return { session };
+	});
+	route("POST", "/api/sessions/:id/model", ({ params, body }) => {
+		if (!store.get("sessions", params.id)) return [404, { error: "unknown session" }];
+		const session = store.patch("sessions", params.id, { modelChoice: typeof body.model === "string" ? body.model.trim().slice(0, 200) : "" });
+		applyModel(params.id);
+		return { session, wanted: wantedModel(session) };
 	});
 	route("POST", "/api/sessions/:id/focus", async ({ params }) => {
 		const session = store.get("sessions", params.id);
@@ -1128,24 +1149,27 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 	});
 
 	route("GET", "/api/tasks", () => ({ tasks: store.all("tasks") }));
+	route("GET", "/api/tasks/:id/knowledge", ({ params }) => (store.get("tasks", params.id) ? { items: knowledge.learnedFor(params.id) } : [404, { error: "task not found" }]));
 	route("POST", "/api/tasks", ({ body }) => {
 		const task = store.upsert("tasks", { id: newId("task"), status: "todo", deps: [], createdAt: Date.now(), notes: [], ...body });
 		if (task.owner) sendToSession(task.owner, { type: "task_assigned", task });
 		return { task };
 	});
-	route("PATCH", "/api/tasks/:id", ({ params, body }) => {
+	route("PATCH", "/api/tasks/:id", ({ params, body, role }) => {
 		const previous = store.get("tasks", params.id);
 		if (!previous) return [404, { error: "task not found" }];
 		const notes = body.note ? [...(previous.notes ?? []), { text: body.note, by: body.by ?? "human", at: Date.now() }] : previous.notes;
-		const { note: _note, by: _by, ...fields } = body;
-		const task = store.patch("tasks", params.id, { ...fields, notes });
+		const { note: _note, by: _by, learned: _learned, links: _links, sessionId: _sessionId, ...fields } = body;
+		const session = role === "agent" ? store.get("sessions", body.sessionId ?? body.by) : undefined;
+		const knowledgeAdded = body.learned?.length || body.links?.length ? knowledge.recordLearned({ taskId: params.id, notes: body.learned, links: body.links, role, session, name: session ? sessionLabel(session) : undefined }) : { added: [], errors: [] };
+		const task = store.patch("tasks", params.id, { ...fields, notes, updatedAt: Date.now() });
 		if (fields.owner && fields.owner !== previous.owner) sendToSession(fields.owner, { type: "task_assigned", task });
 		if (fields.status === "done" && previous.status !== "done") {
 			for (const dependent of store.all("tasks").filter((t) => (t.deps ?? []).includes(params.id) && t.owner)) {
 				sendToSession(dependent.owner, { type: "task_unblocked", task: dependent, unblockedBy: task });
 			}
 		}
-		return { task };
+		return { task, knowledge: { added: knowledgeAdded.added.length, errors: knowledgeAdded.errors, recorded: knowledge.learnedFor(params.id).length } };
 	});
 	route("DELETE", "/api/tasks/:id", ({ params }) => {
 		store.remove("tasks", params.id);
@@ -1211,7 +1235,7 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 	});
 	route("POST", "/api/knowledge/notes", ({ body, role }) => {
 		const session = agentSession(role, body);
-		return knowledgeResult(knowledge.addNote({ target: body.target, text: body.text, role, session, name: session ? sessionLabel(session) : undefined }));
+		return knowledgeResult(knowledge.addNote({ target: body.target, text: body.text, role, session, name: session ? sessionLabel(session) : undefined, taskId: body.taskId }));
 	});
 	route("DELETE", "/api/knowledge/notes/:id", ({ params }) => {
 		store.remove("notes", params.id);
@@ -1219,7 +1243,7 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 	});
 	route("POST", "/api/knowledge/links", ({ body, role }) => {
 		const session = agentSession(role, body);
-		return knowledgeResult(knowledge.addLink({ from: body.from, to: body.to, label: body.label, role, session, name: session ? sessionLabel(session) : undefined }));
+		return knowledgeResult(knowledge.addLink({ from: body.from, to: body.to, label: body.label, role, session, name: session ? sessionLabel(session) : undefined, taskId: body.taskId }));
 	});
 	route("DELETE", "/api/knowledge/links/:id", ({ params }) => {
 		store.remove("graphLinks", params.id);
@@ -1253,7 +1277,7 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		const prompt = body.prompt?.trim()
 			? body.prompt
 			: task
-				? `Work on task ${task.id}: "${task.title}". ${task.description ?? ""}\nUse the hub_tasks tool to update its status as you go.`.trim()
+				? `Work on task ${task.id}: "${task.title}". ${task.description ?? ""}\nUse the hub_tasks tool to update its status as you go, and when you finish, pass what you learned about the code in learned and links so it is drawn on the knowledge graph.`.trim()
 				: "";
 		pendingSpawns.push({ cwd: pathKey(cwd), trust: body.trust === "auto" ? "auto" : "review", mode: body.mode === "checkpoint" ? "checkpoint" : "gate", taskId: task?.id, expires: Date.now() + 10 * 60_000 });
 		const reference = store.all("sessions").find((s) => s.online && s.tmuxSocket);

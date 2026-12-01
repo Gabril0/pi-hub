@@ -158,7 +158,10 @@ export function buildModel({ repos = [], notes = [], links = [] } = {}) {
 	}
 
 	for (const link of links) {
-		if (model.nodes.has(link.from) && model.nodes.has(link.to)) addEdge(model, { from: link.from, to: link.to, kind: "link", detail: link.label, confidence: "stated", linkId: link.id, by: link.byName, evidence: evidence(link.byName ?? "note", 0, link.label) });
+		if (!model.nodes.has(link.from) || !model.nodes.has(link.to)) continue;
+		const human = link.by === "human";
+		const author = { name: human ? "you" : (link.byName ?? "agent"), human, taskId: link.taskId };
+		addEdge(model, { from: link.from, to: link.to, kind: human ? "drawn" : "link", detail: link.label, confidence: "stated", linkId: link.id, by: human ? undefined : link.byName, author, evidence: evidence(author.name, 0, link.label) });
 	}
 	for (const note of notes) {
 		const list = model.notes.get(note.target) ?? [];
@@ -259,9 +262,17 @@ function topLanguage(languages) {
 }
 
 function notesUnder(model, id) {
-	let count = 0;
-	for (const [target, list] of model.notes) if (target === id || chainOf(model, target).includes(id)) count += list.length;
-	return count;
+	const counts = { all: 0, user: 0 };
+	for (const [target, list] of model.notes) {
+		if (target !== id && !chainOf(model, target).includes(id)) continue;
+		counts.all += list.length;
+		counts.user += list.filter((note) => note.by === "human").length;
+	}
+	return counts;
+}
+
+export function authorLabel(note) {
+	return note.by === "human" ? "from the user" : (note.byName ?? "unknown");
 }
 
 function agentsOn(model, id, activity) {
@@ -301,7 +312,8 @@ function publicNode(model, id, focusId, { ghost = false, activity } = {}) {
 		files: node.files,
 		lines: node.lines,
 		language: node.language ?? topLanguage(node.languages),
-		notes: notesUnder(model, id),
+		notes: notesUnder(model, id).all,
+		userNotes: notesUnder(model, id).user,
 		agents: agentsOn(model, id, activity),
 	};
 }
@@ -336,11 +348,12 @@ export function viewGraph(model, focusId = ROOT_ID, { activity } = {}) {
 			if (from.ghost) ghosts.set(from.id, (ghosts.get(from.id) ?? 0) + 1);
 			if (to.ghost) ghosts.set(to.id, (ghosts.get(to.id) ?? 0) + 1);
 			const key = `${from.id}|${to.id}|${edge.kind}`;
-			const item = merged.get(key) ?? { id: key, from: from.id, to: to.id, kind: edge.kind, count: 0, details: [], evidence: [], confidence: edge.confidence, linkIds: [], by: edge.by };
+			const item = merged.get(key) ?? { id: key, from: from.id, to: to.id, kind: edge.kind, count: 0, details: [], evidence: [], confidence: edge.confidence, linkIds: [], authors: [], by: edge.by };
 			item.count++;
 			if (edge.detail && !item.details.includes(edge.detail) && item.details.length < MAX_DETAILS) item.details.push(edge.detail);
 			if (edge.evidence && item.evidence.length < MAX_EVIDENCE) item.evidence.push({ ...edge.evidence, repo: model.nodes.get(edge.from)?.repo });
 			if (edge.linkId) item.linkIds.push(edge.linkId);
+			if (edge.author && !item.authors.some((author) => author.name === edge.author.name && author.taskId === edge.author.taskId)) item.authors.push(edge.author);
 			if (rank(edge.confidence) > rank(item.confidence)) item.confidence = edge.confidence;
 			merged.set(key, item);
 		}
@@ -402,6 +415,7 @@ export function edgeSentence(edge, labels) {
 	if (edge.kind === "import") return details && details !== to ? `${from} imports ${details} from ${to}` : `${from} imports ${to}`;
 	if (edge.kind === "package") return `${from} depends on ${to}${details ? ` through the ${details} package` : ""}`;
 	if (edge.kind === "store") return `${from} uses ${to}`;
+	if (edge.kind === "drawn") return `${from} → ${to}${details ? `: ${details}` : ""} (drawn by the user)`;
 	return `${from} → ${to}${details ? `: ${details}` : ""}${edge.by ? ` (noted by ${edge.by})` : ""}`;
 }
 
@@ -484,7 +498,7 @@ export function describeNode(model, id) {
 	const notes = [...model.notes.entries()].filter(([target]) => target === id || chainOf(model, target).includes(id)).flatMap(([target, list]) => list.map((note) => ({ ...note, target })));
 	if (notes.length) {
 		lines.push("Notes:");
-		for (const note of notes.sort((a, b) => b.createdAt - a.createdAt).slice(0, 10)) lines.push(`- [${model.nodes.get(note.target)?.label ?? note.target}] ${note.text} (${note.byName ?? "unknown"})`);
+		for (const note of notes.sort((a, b) => b.createdAt - a.createdAt).slice(0, 10)) lines.push(`- [${model.nodes.get(note.target)?.label ?? note.target}] ${note.text} (${authorLabel(note)})`);
 	}
 	return lines.join("\n");
 }
@@ -512,7 +526,7 @@ export function repoMarkdown(model, key) {
 	const notes = [...model.notes.entries()].filter(([target]) => chainOf(model, target).includes(id)).flatMap(([target, list]) => list.map((note) => ({ ...note, target })));
 	if (notes.length) {
 		out.push("## Notes", "");
-		for (const note of notes.sort((a, b) => a.createdAt - b.createdAt)) out.push(`### ${model.nodes.get(note.target).path || node.label}`, "", note.text, "", `_${note.byName ?? "unknown"}, ${new Date(note.createdAt).toISOString().slice(0, 10)}_`, "");
+		for (const note of notes.sort((a, b) => a.createdAt - b.createdAt)) out.push(`### ${model.nodes.get(note.target).path || node.label}`, "", note.text, "", `_${authorLabel(note)}, ${new Date(note.createdAt).toISOString().slice(0, 10)}_`, "");
 	}
 	return `${out.join("\n").trimEnd()}\n`;
 }
@@ -524,6 +538,6 @@ export function workspaceMarkdown(model) {
 	if (view.edges.length) out.push("## How the systems connect", "", ...view.edges.map((edge) => `- ${edge.sentence}`), "");
 	out.push("## Map", "", "```mermaid", view.mermaid, "```", "");
 	const notes = model.notes.get(ROOT_ID) ?? [];
-	if (notes.length) out.push("## Notes", "", ...notes.map((note) => `- ${note.text} (_${note.byName ?? "unknown"}_)`), "");
+	if (notes.length) out.push("## Notes", "", ...notes.map((note) => `- ${note.text} (_${authorLabel(note)}_)`), "");
 	return `${out.join("\n").trimEnd()}\n`;
 }

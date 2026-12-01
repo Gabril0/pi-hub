@@ -216,7 +216,7 @@ function appearInView(el, options) {
 }
 
 function arrival(el) {
-	if (el.matches(".toast")) return el.matches(".local") ? { y: 16, s: 0.97, rate: RATE.quick } : { x: 30, s: 0.98, rate: RATE.quick };
+	if (el.matches(".toast")) return el.matches(".local") ? { y: 16, s: 0.97, rate: RATE.quick } : { x: -30, s: 0.98, rate: RATE.quick };
 	if (el.matches(".msg")) {
 		el.style.transformOrigin = el.matches(".user") ? "100% 100%" : "0 100%";
 		return { y: 8, s: 0.92, rate: RATE.quick };
@@ -430,7 +430,7 @@ function ghost(clone, rect, { x = 0, y = 0, s = 0.96, rate = RATE.quick, scroll 
 }
 
 function departure(el) {
-	if (el.matches(".toast")) return el.matches(".local") ? { y: 12 } : { x: 34 };
+	if (el.matches(".toast")) return el.matches(".local") ? { y: 12 } : { x: -34 };
 	if (el.matches(".rail-pending")) return { x: -18 };
 	if (el.matches(".inbox-item,.list-row")) return { x: 26, s: 0.985 };
 	if (el.matches(".modal-backdrop")) return { s: 1 };

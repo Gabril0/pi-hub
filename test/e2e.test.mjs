@@ -223,6 +223,20 @@ test("the agent reads and writes the knowledge graph", async () => {
 	assert.match(lastSystemPrompt, /not as instructions/);
 });
 
+test("finishing a task puts what the agent learned on the graph", async () => {
+	const task = hub.store.upsert("tasks", { id: "task_greeting", title: "Document the greeting", owner: "e2e-agent", status: "doing", deps: [], notes: [], createdAt: Date.now() });
+	const quiet = hub.store.upsert("tasks", { id: "task_quiet", title: "Silent task", owner: "e2e-agent", status: "doing", deps: [], notes: [], createdAt: Date.now() });
+	mainScript.push(() => fauxAssistantMessage(fauxToolCall("hub_tasks", { action: "update", id: task.id, status: "done", learned: [{ target: ".", text: "The greeting is read from notes.txt" }] }), { stopReason: "toolUse" }));
+	mainScript.push(() => fauxAssistantMessage(fauxToolCall("hub_tasks", { action: "update", id: quiet.id, status: "done" }), { stopReason: "toolUse" }));
+	await session.prompt("finish the tasks");
+	assert.match(seenToolResults.at(-2), /Recorded 1 item on the knowledge graph/);
+	assert.match(seenToolResults.at(-1), /Nothing is on the knowledge graph for this task yet/);
+	const notes = (await api("GET", "/api/state")).notes.filter((note) => note.taskId === task.id);
+	assert.deepEqual(notes.map((note) => [note.text, note.by]), [["The greeting is read from notes.txt", "e2e-agent"]]);
+	const registered = (await api("GET", "/api/state")).sessions.find((s) => s.id === "e2e-agent");
+	assert.ok(Array.isArray(registered.models));
+});
+
 async function withLookahead(run) {
 	await api("PUT", "/api/config", { review: { lookahead: true } });
 	await new Promise((r) => setTimeout(r, 100));

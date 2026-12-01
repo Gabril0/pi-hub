@@ -39,6 +39,7 @@ export const DEFAULT_CONFIG = {
 	},
 	prPollSeconds: 90,
 	piCommand: "pi",
+	models: { default: "" },
 	openBrowserOnReview: true,
 };
 

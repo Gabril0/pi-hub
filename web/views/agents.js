@@ -41,6 +41,32 @@ export function ReviewModeToggle({ session, showLabel = true }) {
 	</div>`;
 }
 
+export function knownModels(sessions) {
+	const found = new Map();
+	for (const session of sessions) for (const model of session.models ?? []) if (!found.has(model.id)) found.set(model.id, model);
+	return [...found.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+export function ModelPicker({ session }) {
+	const state = useStore();
+	const fallback = state.config?.models?.default || "";
+	const choice = session.modelChoice || "";
+	const models = session.models ?? [];
+	const listed = models.some((model) => model.id === choice) || !choice ? models : [{ id: choice, name: choice }, ...models];
+	const choose = (model) => {
+		api("POST", `/api/sessions/${encodeURIComponent(session.id)}/model`, { model }).catch((error) => toast({ kind: "error", sessionId: session.id, tone: "bad", title: "Could not change the model", body: error.message }));
+	};
+	const waiting = (choice || fallback) && session.model !== (choice || fallback);
+	return html`<label class="row model-picker" style="gap:8px">
+		<span class="small muted">Model</span>
+		<select class="input" aria-label=${`Model for ${sessionName(session)}`} value=${choice} disabled=${!models.length} onChange=${(e) => choose(e.target.value)}>
+			<option value="">${fallback ? `Default for all agents (${fallback})` : `Its own choice (${session.model ?? "unknown"})`}</option>
+			${listed.map((model) => html`<option value=${model.id}>${model.id}${model.name && model.name !== model.id.split("/").slice(1).join("/") ? ` · ${model.name}` : ""}</option>`)}
+		</select>
+		${!models.length ? html`<span class="tiny faint">Waiting for the agent to list its models</span>` : waiting ? html`<span class="tiny faint">${session.online ? "switching…" : "applies when it reconnects"}</span>` : null}
+	</label>`;
+}
+
 function contextPercent(session) {
 	const pct = session.context?.percent;
 	return typeof pct === "number" ? Math.round(pct) : undefined;
@@ -320,6 +346,7 @@ function Controls({ session }) {
 		</div>
 		<div class="row wrap" style="gap:16px">
 			<${ReviewModeToggle} session=${session} />
+			<${ModelPicker} session=${session} />
 		</div>
 		<div class="row wrap" style="gap:16px">
 			<${Switch} on=${session.trust === "auto"} label="Auto-approve this agent's changes" onChange=${(on) => api("POST", `/api/sessions/${id}/trust`, { mode: on ? "auto" : "review" })} />
