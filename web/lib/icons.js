@@ -31,6 +31,10 @@ export const KIND_ICONS = {
 	message: "message",
 	pr: "pr",
 	done: "done",
+	stuck: "error",
+	stalled: "error",
+	budget: "error",
+	cleanup: "changeset",
 };
 
 export function Icon({ name, size = 16 }) {

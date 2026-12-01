@@ -65,7 +65,7 @@ function RunRow({ run, active }) {
 				<span class="dot" style=${`--c:${colorOf(session)};width:8px;height:8px`}></span>
 				<span>${session ? sessionName(session) : "hub"}</span>
 				<span>·</span>
-				<span>${run.source ?? "agent"}</span>
+				<span>${run.source === "sandbox" ? "sandbox, before approval" : run.source === "changeset" ? "after a turn" : (run.source ?? "agent")}</span>
 				${run.durationMs != null ? html`<span>· ${duration(run.durationMs)}</span>` : null}
 				<span>· ${timeAgo(run.createdAt)}</span>
 				<span class="spacer"></span>

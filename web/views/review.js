@@ -457,6 +457,39 @@ function WhyBlock({ intent, step }) {
 	</div>`;
 }
 
+export function RiskPill({ risk }) {
+	if (!risk) return null;
+	return html`<span class=${`pill risk risk-${risk.level}`} title=${risk.reasons.length ? risk.reasons.join(" · ") : "small, ordinary change"}>${risk.level} risk</span>`;
+}
+
+export function EvidenceIcon({ evidence }) {
+	if (!evidence || evidence.status === "skipped") return null;
+	const label = { queued: "tests queued", running: "testing…", passed: "tests pass", failed: "tests fail", error: "test run failed" }[evidence.status] ?? evidence.status;
+	return html`<span class=${`pill evidence-pill ev-${evidence.status}`} title=${evidence.command ?? ""}>${evidence.status === "passed" ? "✓" : evidence.status === "failed" ? "✗" : "◌"} ${label}</span>`;
+}
+
+function EvidenceBar({ evidence }) {
+	if (!evidence) return null;
+	if (evidence.status === "skipped") return html`<div class="evidence-bar ev-skipped tiny">Tests did not run: ${evidence.reason}. They start once the agent runs a test command.</div>`;
+	const summary = evidence.summary;
+	const counts = summary ? `${summary.passed} passed${summary.failed ? `, ${summary.failed} failing` : ""}` : "";
+	const text = {
+		queued: "Waiting for a sandbox to test this change…",
+		running: "Running the tests against this change in a sandbox…",
+		passed: `Tests pass with this change${counts ? `: ${counts}` : ""}`,
+		failed: `Tests fail with this change${counts ? `: ${counts}` : ""}${evidence.timedOut ? " (timed out)" : ""}`,
+		error: `Could not test this change: ${evidence.error ?? "unknown error"}`,
+	}[evidence.status];
+	return html`<div class=${`evidence-bar ev-${evidence.status}`}>
+		<span class="evidence-mark">${evidence.status === "passed" ? "✓" : evidence.status === "failed" ? "✗" : evidence.status === "error" ? "!" : html`<span class="spinner"></span>`}</span>
+		<span>${text}</span>
+		${evidence.newFailures?.length ? html`<span class="tiny">new: ${evidence.newFailures.slice(0, 4).join(", ")}</span>` : null}
+		<span class="spacer"></span>
+		<span class="mono tiny faint ellipsis">${evidence.command}</span>
+		${evidence.testRunId ? html`<a class="tiny" href=${`#/tests/${evidence.testRunId}`}>output</a>` : null}
+	</div>`;
+}
+
 function AgentMessage({ session, suffix, children }) {
 	return html`<div class="msg agent">
 		<div class="msg-who">${session ? sessionName(session) : "agent"}${suffix ? ` · ${suffix}` : ""}</div>
@@ -614,7 +647,10 @@ export function ReviewView({ id }) {
 
 	const statusLabel = { pending: "review needed", thinking: "agent is thinking", approved: "approved", denied: "denied", cancelled: "cancelled", stale: "stale — agent restarted", buffered: "queued behind the current diff" }[status] ?? status;
 	const chat = review.chat ?? [];
-	const approveDisabled = !actionable || busy || allExcluded;
+	const live = summary ?? review;
+	const lock = live?.lockedBy ? state.reviews.get(live.lockedBy) : undefined;
+	const locked = Boolean(lock && ["pending", "thinking"].includes(lock.status));
+	const approveDisabled = !actionable || busy || allExcluded || locked;
 	const canSend = actionable && status !== "thinking" && Boolean(draft.trim() || comments.length);
 
 	return html`<div class="page review-page" style=${`--c:${color}`}>
@@ -625,6 +661,7 @@ export function ReviewView({ id }) {
 			${review.applied === true ? html`<span class="pill ok">applied</span>` : review.applied === false ? html`<span class="pill bad">apply failed</span>` : null}
 			${review.partial ? html`<span class="pill accent">partially approved</span>` : null}
 			<span class="tiny faint">${timeAgo(review.createdAt)}</span>
+			${actionable ? html`<${RiskPill} risk=${live?.risk} />` : null}
 			${actionable && bufferedNext ? html`<span class="pill ok next-ready" title=${bufferedNext.path}>next diff ready</span>` : actionable && session?.status === "working" ? html`<span class="pill accent shimmer">preparing next step…</span>` : null}
 			<span class="spacer"></span>
 			${queue.length > 1 || (queue.length === 1 && queueIndex === -1)
@@ -654,6 +691,8 @@ export function ReviewView({ id }) {
 		${review.conflicts?.length
 			? html`<div class="conflict-banner">⚠ Also touched by ${review.conflicts.map((c) => html`<span class="pill" style=${`color:${c.color?.hex}`}>● ${c.name}</span>`)} — coordinate before approving.</div>`
 			: null}
+		${locked ? html`<div class="conflict-banner lock-banner">⏳ ${sessionName(sessionOf(lock.sessionId))} has a change to this file waiting. <a href=${`#/review/${lock.id}`}>Decide that one first</a>, then this one unlocks.</div>` : null}
+		${actionable ? html`<${EvidenceBar} evidence=${live?.evidence} />` : null}
 
 		<${WhyBlock} intent=${review.intent} step=${review.step} />
 		<${ExplainPanel} kind="reviews" item=${summary ?? review} revision=${revisions.at(-1)?.n} />
@@ -791,6 +830,8 @@ function ReviewRow({ review, showSession }) {
 		<span class=${`tool-tag ${review.isNew ? "new" : ""}`}>${review.isNew ? "NEW" : review.tool.toUpperCase()}</span>
 		<span class="mono ellipsis" style="flex:1" title=${review.path}>${review.path}</span>
 		${review.conflicts?.length ? html`<span class="pill warn" title="Also touched by other agents">⚠ conflict</span>` : null}
+		${review.lockedBy ? html`<span class="pill" title="Waits for another agent's change to the same file">⏳ locked</span>` : null}
+		${["pending", "thinking"].includes(review.status) ? html`<${EvidenceIcon} evidence=${review.evidence} /><${RiskPill} risk=${review.risk} />` : null}
 		${hasUnsent(review.id) ? html`<span class="pill accent">draft</span>` : null}
 		${review.auto ? html`<span class="pill">auto</span>` : null}
 		${review.revisions?.length > 1 ? html`<span class="pill accent">v${review.revisions.length}</span>` : null}
@@ -859,6 +900,15 @@ export function ReviewsView() {
 		.slice(0, 120);
 	const sessionIds = [...new Set([...decidedReviews, ...decidedChanges].map((r) => r.sessionId))];
 	const waiting = queue.length + changes.length;
+	const safe = queue.filter((r) => r.status === "pending" && !r.lockedBy && r.risk?.level === "low" && r.evidence?.status === "passed");
+	const approveSafe = async () => {
+		try {
+			const { approved } = await api("POST", "/api/reviews/approve-safe");
+			toast({ kind: "review", tone: "ok", title: `Approved ${approved.length} safe change${approved.length === 1 ? "" : "s"}`, body: approved.map((r) => r.path).join(", ") });
+		} catch (error) {
+			toast({ kind: "error", tone: "bad", title: "Could not approve", body: error.message });
+		}
+	};
 
 	return html`<div class="page">
 		<div class="page-head">
@@ -870,6 +920,8 @@ export function ReviewsView() {
 						: "Every edit and write from every agent is gated here. Nothing is waiting right now."}
 				</div>
 			</div>
+			<span class="spacer"></span>
+			${safe.length ? html`<button class="btn ok" title="Approve every pending change that is low risk and whose tests pass in the sandbox" onClick=${approveSafe}>✓ Approve ${safe.length} safe change${safe.length === 1 ? "" : "s"}</button>` : null}
 		</div>
 		${queue.length
 			? html`<h3 class="section-title">Waiting on you</h3>

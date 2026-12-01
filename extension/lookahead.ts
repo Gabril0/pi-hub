@@ -21,7 +21,7 @@ export interface StagedEntry {
 	before: string;
 	after: string;
 	held: boolean;
-	assumedHead?: string;
+	assumed: Map<StagedEntry, string>;
 	decision?: StagedDecision;
 	ready: Promise<void>;
 	ctx: ExtensionContext;
@@ -80,6 +80,7 @@ export class StagedQueue {
 	private work: Promise<void> = Promise.resolve();
 	private checking: Promise<void> = Promise.resolve();
 	private notes: string[] = [];
+	private limit = MAX_STAGED;
 	private readonly deps: QueueDeps;
 
 	constructor(deps: QueueDeps) {
@@ -88,6 +89,15 @@ export class StagedQueue {
 
 	get size() {
 		return this.entries.length;
+	}
+
+	get depth() {
+		return this.limit;
+	}
+
+	setLimit(limit: number) {
+		this.limit = Math.max(1, Math.min(4, Math.round(limit) || MAX_STAGED));
+		this.changed();
 	}
 
 	get paths() {
@@ -144,7 +154,7 @@ export class StagedQueue {
 
 	async stage(request: StageRequest): Promise<boolean> {
 		const { deps } = this;
-		await this.until(() => this.entries.length < MAX_STAGED, request.signal);
+		await this.until(() => this.entries.length < this.limit, request.signal);
 		const overlay = this.read(request.absPath);
 		const current = overlay ?? deps.readDisk(request.absPath);
 		let raw = request.content;
@@ -170,7 +180,7 @@ export class StagedQueue {
 			before,
 			after,
 			held: Boolean(head),
-			assumedHead: head?.after,
+			assumed: new Map(this.entries.map((item) => [item, item.after])),
 			ready: new Promise((resolve) => (markReady = resolve)),
 			ctx: request.ctx,
 		};
@@ -212,26 +222,38 @@ export class StagedQueue {
 	}
 
 	private async syncNext(head: StagedEntry, final: string, finalRaw: string | null, why: string) {
+		const followers = this.entries.slice(this.entries.indexOf(head) + 1);
+		for (let index = 0; index < followers.length; index++) {
+			const next = followers[index];
+			if (!this.entries.includes(next)) continue;
+			const settled = await this.syncOne(head, next, followers.slice(0, index), final, finalRaw, why);
+			if (settled) continue;
+			for (const later of followers.slice(index + 1)) {
+				if (this.entries.includes(later)) await this.discard(later, `it was built on your staged change to ${next.path}, which changed after the review`);
+			}
+			return;
+		}
+	}
+
+	private async syncOne(head: StagedEntry, next: StagedEntry, between: StagedEntry[], final: string, finalRaw: string | null, why: string): Promise<boolean> {
 		const { deps } = this;
-		const next = this.entries[this.entries.indexOf(head) + 1];
-		if (!next) return;
 		await next.ready;
-		if (next.assumedHead === final) return;
-		const samePath = next.absPath === head.absPath;
+		if (next.assumed.get(head) === final) return true;
+		const samePath = next.absPath === head.absPath && !between.some((item) => item.absPath === next.absPath);
 		const nextBefore = samePath ? deps.display(next.tool, finalRaw ?? "") : next.before;
 		const rebased = samePath ? deps.rebase(next.before, next.after, nextBefore) : next.after;
 		const conflict = rebased === undefined;
 		let verdict: Reconcile;
 		try {
-			verdict = await deps.reconcile({ ctx: next.ctx, changedPath: head.path, previous: next.assumedHead ?? "", current: final, why, nextPath: next.path, nextBefore, nextAfter: rebased ?? next.after, conflict });
+			verdict = await deps.reconcile({ ctx: next.ctx, changedPath: head.path, previous: next.assumed.get(head) ?? "", current: final, why, nextPath: next.path, nextBefore, nextAfter: rebased ?? next.after, conflict });
 		} catch (error: any) {
 			verdict = conflict ? { kind: "redo", reason: `it could not be re-checked (${error.message})` } : { kind: "unaffected" };
 		}
-		if (!this.entries.includes(next)) return;
+		if (!this.entries.includes(next)) return false;
 		if (verdict.kind === "redo" || (conflict && verdict.kind === "unaffected")) {
 			const reason = verdict.kind === "redo" ? verdict.reason : "it no longer fits the reviewed change";
 			await this.discard(next, reason);
-			return;
+			return false;
 		}
 		const nextAfter = verdict.kind === "revised" ? verdict.content : (rebased as string);
 		const rawBase = samePath ? finalRaw : next.rawBase;
@@ -240,11 +262,12 @@ export class StagedQueue {
 		next.after = nextAfter;
 		next.rawBase = rawBase;
 		next.rawAfter = deps.restore(nextAfter, rawBase);
-		next.assumedHead = final;
-		if (!contentChanged) return;
+		next.assumed.set(head, final);
+		if (!contentChanged) return true;
 		const note = verdict.kind === "revised" ? verdict.note : `Updated to sit on top of the reviewed ${head.path}.`;
 		await deps.revise(next.id, { content: nextAfter, oldContent: nextBefore, note });
 		this.notes.push(`Your staged change to ${next.path} was updated after the review: ${note} Read the file again before relying on its old content.`);
+		return false;
 	}
 
 	private async discard(entry: StagedEntry, reason: string) {

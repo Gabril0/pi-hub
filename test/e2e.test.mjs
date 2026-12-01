@@ -50,7 +50,7 @@ async function waitFor(predicate, label, timeout = 15000) {
 before(async () => {
 	hub = createHub({ port: Number(process.env.PI_HUB_PORT), stateFile: join(hubDir, "state.json"), silent: true });
 	await hub.listen();
-	await api("PUT", "/api/config", { review: { lookahead: false } });
+	await api("PUT", "/api/config", { review: { lookahead: false, testEvidence: false, adaptiveBuffer: false } });
 
 	faux = registerFauxProvider({ provider: "faux", tokensPerSecond: 100000 });
 	faux.setResponses(

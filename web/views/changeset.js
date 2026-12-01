@@ -56,6 +56,41 @@ function outcomeTone(result) {
 	return "warn";
 }
 
+function TurnTests({ changeset }) {
+	const state = useStore();
+	const run = changeset.evidence?.testRunId ? state.testRuns.get(changeset.evidence.testRunId) : undefined;
+	if (!changeset.evidence) return null;
+	const status = run?.status ?? "running";
+	return html`<a class=${`evidence-bar ev-${status === "running" ? "running" : status === "passed" ? "passed" : "failed"}`} href=${run ? `#/tests/${run.id}` : "#/tests"}>
+		<span class="evidence-mark">${status === "passed" ? "✓" : status === "running" ? html`<span class="spinner"></span>` : "✗"}</span>
+		<span>${status === "running" ? "Running the tests on this turn…" : `Tests after this turn: ${status}${run?.summary ? ` (${run.summary.passed} passed, ${run.summary.failed} failing)` : ""}`}</span>
+		<span class="spacer"></span><span class="mono tiny faint">${changeset.evidence.command}</span>
+	</a>`;
+}
+
+function SendBack({ changeset }) {
+	const [text, setText] = useState("");
+	const [busy, setBusy] = useState(false);
+	const send = async () => {
+		if (!text.trim() || busy) return;
+		setBusy(true);
+		try {
+			const { delivered } = await api("POST", `/api/changesets/${encodeURIComponent(changeset.id)}/feedback`, { text });
+			setText("");
+			toast({ kind: "message", sessionId: changeset.sessionId, tone: delivered ? "ok" : "warn", title: delivered ? "Sent back to the agent" : "Agent offline, not delivered" });
+		} catch (error) {
+			toast({ kind: "error", tone: "bad", title: "Could not send", body: error.message });
+		} finally {
+			setBusy(false);
+		}
+	};
+	return html`<div class="col send-back" style="gap:6px">
+		<div class="row"><span class="small muted">Send back with changes</span><span class="spacer"></span><span class="tiny faint">${(changeset.feedback ?? []).length ? `sent ${changeset.feedback.length}×` : ""}</span></div>
+		<textarea class="input" rows="2" placeholder="What should the agent change? It keeps the files and edits them again." value=${text} onInput=${(e) => setText(e.target.value)} onKeyDown=${(e) => e.key === "Enter" && (e.ctrlKey || e.metaKey) && send()}></textarea>
+		<div class="row"><span class="spacer"></span><button class="btn sm" disabled=${!text.trim() || busy} onClick=${send}>Send back</button></div>
+	</div>`;
+}
+
 function FileRow({ file, model, rejected, selected, decided, outcome, onSelect }) {
 	const fileStats = model ? stats(model.ops) : null;
 	const reverting = rejected.size > 0;
@@ -200,6 +235,7 @@ export function ChangesetView({ id }) {
 			${changeset.root ? html`<span class="tiny faint mono ellipsis cs-root" title=${changeset.root}>${changeset.root}</span>` : null}
 		</div>
 
+		<${TurnTests} changeset=${summary ?? changeset} />
 		<${ExplainPanel} kind="changesets" item=${summary ?? changeset} />
 
 		<div class="cs-body">
@@ -234,6 +270,7 @@ export function ChangesetView({ id }) {
 								<button class="btn ok" disabled=${busy} onClick=${() => resolve(true)}>Keep all</button>
 								<button class="btn bad" disabled=${busy || !plan.length} onClick=${() => resolve(false)}>Apply reverts${plan.length ? ` (${plan.length})` : ""}</button>
 							</div>
+							<${SendBack} changeset=${summary ?? changeset} />
 						</div>`
 					: html`<div class="card cs-decide">
 							<div class="row"><span class="small muted">Outcome</span><span class="spacer"></span><${ChangesetStatus} value=${result?.status ?? status} /></div>

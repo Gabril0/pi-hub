@@ -37,6 +37,20 @@ Running several pi agents in tmux panes means constant context switching: which 
 - **The agent hears back.** Your comments, line comments and any hunks you excluded or edited are added to the tool result the agent sees, so its picture of the code matches what's on disk.
 - **Intent next to the diff.** Each review shows what the agent said it was doing when it proposed the change, plus +/− counts in the queue and inbox.
 
+### One workflow, wired together
+
+The features feed each other, so less of your attention goes to each change:
+
+- **Tests run before you look.** Every pending diff is tested in a throwaway git worktree with the change applied (dependency folders are linked, your files are never touched). The review shows pass or fail with the new failures, and the queue shows it per row. The command is the last test command the agent ran, or the repo's default.
+- **Risk instead of reading order.** Each diff gets a low, medium or high risk from its tests, size, new connections to other systems, conflicts and file type. "Approve N safe changes" approves every pending diff that is low risk and passes its tests.
+- **The task is the thread.** Whatever an agent produces while it owns a task is tagged with it: diffs, changesets, test runs, PRs, results, run summaries and graph notes. The task editor lists all of it. Agents can only move their own tasks, and an agent's "done" needs a passing test run for that task: a failing run is refused, and no run at all parks the task in Review with an Accept button for you. A merged PR closes its task, unblocks what depends on it and offers to remove the worktree.
+- **Approval history sets the pace.** Agents you approve 90% of the time work two diffs ahead, agents you often deny wait for each review. Optional earned trust auto-approves small, low-risk, passing changes from those agents. Auto-approve can be timed (15 minutes, an hour).
+- **One file, one decision at a time.** When two agents propose changes to the same file, the second waits until the first is decided, so you never approve both blind.
+- **Knowledge stays honest.** Approved change diagrams are pinned to the files they touched. Notes on a file that changed are marked "may be outdated" until someone confirms them, and agents are told to check them. Agents get the notes most relevant to the files and task in front of them, plus how their repo connects to the others.
+- **Only what blocks you interrupts you.** The top bar counts agents waiting on you. The inbox separates "Needs you" (reviews, questions, conflicts, stuck or quiet agents, budget) from FYI, and digest mode keeps FYI silent. An agent that fails the same way three times, goes quiet for too long, or passes the per-run cost limit lands in "Needs you", and can be stopped automatically.
+- **Send it back.** A changeset can be returned with instructions instead of only kept or reverted, and turn changesets run the tests right away.
+- **CI talks back.** When a watched PR's checks fail, the owning agent gets the failing checks and is asked to fix them.
+
 ### Changesets: bash writes and per-turn review
 
 The gate catches `edit` and `write`. Everything else is caught by git snapshots:
@@ -184,7 +198,7 @@ Everything else (notification kinds, auto-approve globs, summaries, PR polling, 
 ## Status
 
 - ✅ **Real pi CLI:** `npm run smoke` drives the actual `pi` binary with the extension and a scripted model. The edit is held, approved through the hub, then applied.
-- ✅ **95 automated tests:** approve, partial approve, deny with line comments, approval notes reaching the agent, stale-file guard, ask, revise in place, chat edits that make a new version without deciding, the one-diff-ahead buffer, trust mode, hub restart mid-review, bash changesets with revert, checkpoint mode, PR link watching, workspace slots, process discovery parsing, the knowledge graph at every zoom level, task knowledge and user-drawn links, model switching, change diagrams, agent-token permission limits, test parsers, security checks.
+- ✅ **108 automated tests:** approve, partial approve, deny with line comments, approval notes reaching the agent, stale-file guard, ask, revise in place, chat edits that make a new version without deciding, the one-diff-ahead buffer, trust mode, hub restart mid-review, bash changesets with revert, checkpoint mode, PR link watching, workspace slots, process discovery parsing, the knowledge graph at every zoom level, task knowledge and user-drawn links, model switching, sandbox test evidence, review risk and locks, the done gate, adaptive buffering, stuck and budget alerts, stale notes, change diagrams, agent-token permission limits, test parsers, security checks.
 - ⚠️ **Not yet battle-tested** with long real-world sessions on every platform. Bug reports are welcome.
 - **Known limits:**
   - Changes made through `bash` are reviewed after the command runs (as a revertable changeset), not blocked before it. Outside a git repository they are not tracked.

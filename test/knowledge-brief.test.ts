@@ -26,7 +26,7 @@ test("a slow first answer is retried instead of reading as no notes", async () =
 		calls++;
 		return calls === 1 ? hang("", signal) : Promise.resolve({ text: "brief", notes: [note] });
 	};
-	assert.deepEqual(await loadKnowledgeBrief(request, "/repo", (text) => reports.push(text), fast), { text: "brief", notes: [note] });
+	assert.deepEqual(await loadKnowledgeBrief(request, "/repo", (text) => reports.push(text), fast), { text: "brief", notes: [note], contracts: [] });
 	assert.equal(calls, 2);
 	assert.deepEqual(reports, []);
 });

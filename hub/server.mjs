@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -16,6 +16,8 @@ import { createNotifier } from "./notify.mjs";
 import { Store, newId, publicView } from "./store.mjs";
 import { createWorktree, focusSession, openBrowser, spawnAgent } from "./terminal.mjs";
 import { compareRuns, defaultTestCommand, flakyTests, parseTestOutput, stripAnsi } from "./test-parsers.mjs";
+import { cleanEnv, runInSandbox } from "./sandbox.mjs";
+import { approvalStats, bufferDepth, doneGate, earnsTrust, needsYou, repeatedFailure, reviewRisk, sandboxOverlay, trustActive } from "./workflow.mjs";
 
 import { HUB_VERSION } from "./version.mjs";
 export { HUB_VERSION };
@@ -132,6 +134,7 @@ export const AGENT_ROUTES = new Set([
 	"GET /api/tasks",
 	"POST /api/tasks",
 	"PATCH /api/tasks/:id",
+	"POST /api/knowledge/notes/:id/confirm",
 	"GET /api/tasks/:id/knowledge",
 	"POST /api/tests/ingest",
 	"POST /api/shutdown",
@@ -209,8 +212,10 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 	}
 
 	function addInbox(item) {
-		const entry = store.upsert("inbox", { id: newId("in"), createdAt: Date.now(), resolved: false, ...item });
+		const urgent = needsYou(item.kind);
+		const entry = store.upsert("inbox", { id: newId("in"), createdAt: Date.now(), resolved: false, priority: urgent ? "now" : "fyi", ...item });
 		const session = store.get("sessions", item.sessionId);
+		if (!urgent && config.notifications?.digest) return entry;
 		notify({
 			kind: item.kind,
 			title: `${session ? `[${sessionLabel(session)}] ` : ""}${item.title}`,
@@ -249,8 +254,135 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 	const REGISTER_FIELDS = ["id", "name", "cwd", "repo", "repoRoot", "isGitRepo", "branch", "pid", "host", "platform", "tmuxPane", "tmuxSocket", "termProgram", "model", "sessionFile", "piSessionId", "reviewMode", "models"];
 	const STATE_FIELDS = ["context", "model", "models", "branch", "reviewMode", "name"];
 
+	function taskOf(sessionId) {
+		const id = knowledge.activeTaskOf(store.get("sessions", sessionId));
+		return id ? store.get("tasks", id) : undefined;
+	}
+
+	function taskTag(sessionId) {
+		const task = taskOf(sessionId);
+		return task ? { taskId: task.id } : {};
+	}
+
 	function wantedModel(session) {
-		return session?.modelChoice || config.models?.default || "";
+		if (session?.modelChoice === "@own") return "";
+		return taskOf(session?.id)?.model || session?.modelChoice || config.models?.default || "";
+	}
+
+	function sendLookahead(sessionId, force = false) {
+		const session = store.get("sessions", sessionId);
+		if (!session) return;
+		const depth = bufferDepth(approvalStats(store.all("reviews"), sessionId), config.review?.lookahead !== false, config.review?.adaptiveBuffer !== false);
+		if (!force && session.bufferDepth === depth) return;
+		store.patch("sessions", sessionId, { bufferDepth: depth });
+		sendToSession(sessionId, { type: "lookahead", depth });
+	}
+
+	function updateRisk(reviewId) {
+		const review = store.get("reviews", reviewId);
+		if (review) store.patch("reviews", reviewId, { risk: reviewRisk(review) });
+	}
+
+	function lockFor(sessionId, absPath) {
+		return store.all("reviews").find((r) => r.sessionId !== sessionId && ["pending", "thinking"].includes(r.status) && pathKey(r.absPath) === pathKey(absPath))?.id;
+	}
+
+	function releaseLocks(reviewId) {
+		for (const review of store.all("reviews")) {
+			if (review.lockedBy !== reviewId) continue;
+			store.patch("reviews", review.id, { lockedBy: undefined });
+			updateRisk(review.id);
+			store.appendEvent(review.sessionId, { kind: "review", text: `${review.path} is unlocked: the other agent's change to it was decided`, reviewId: review.id });
+		}
+	}
+
+	const sandboxes = new Map();
+
+	function evidencePlan(session) {
+		const last = session?.lastTest?.id ? store.get("testRuns", session.lastTest.id) : undefined;
+		if (last?.command && last.source !== "sandbox") return { command: last.command, cwd: last.cwd };
+		const root = session?.repoRoot || session?.cwd;
+		if (!root || !existsSync(root)) return undefined;
+		const command = defaultTestCommand(readdirSync(root));
+		return command ? { command, cwd: root } : undefined;
+	}
+
+	function scheduleEvidence(reviewId) {
+		if (config.review?.testEvidence === false) return;
+		const review = store.get("reviews", reviewId);
+		if (!review || review.snippetOnly || !["pending", "thinking", "buffered"].includes(review.status)) return;
+		const session = store.get("sessions", review.sessionId);
+		const repoRoot = session?.repoRoot;
+		if (!session?.isGitRepo || !repoRoot || !existsSync(repoRoot)) return;
+		const plan = evidencePlan(session);
+		if (!plan) {
+			store.patch("reviews", reviewId, { evidence: { status: "skipped", reason: "no test command is known for this repository yet" } });
+			return;
+		}
+		store.patch("reviews", reviewId, { evidence: { status: "queued", command: plan.command, revision: review.revisions.length } });
+		const slot = sandboxes.get(repoRoot) ?? { running: false, queue: new Map() };
+		slot.queue.delete(reviewId);
+		slot.queue.set(reviewId, plan);
+		sandboxes.set(repoRoot, slot);
+		void drainSandbox(repoRoot);
+	}
+
+	async function drainSandbox(repoRoot) {
+		const slot = sandboxes.get(repoRoot);
+		if (!slot || slot.running || closing) return;
+		const next = slot.queue.entries().next().value;
+		if (!next) return;
+		const [reviewId, plan] = next;
+		slot.queue.delete(reviewId);
+		slot.running = true;
+		try {
+			await produceEvidence(reviewId, repoRoot, plan);
+		} catch (error) {
+			log(`evidence ${reviewId}: ${error.message}`);
+			if (store.get("reviews", reviewId)) store.patch("reviews", reviewId, { evidence: { status: "error", error: error.message } });
+		} finally {
+			slot.running = false;
+			void drainSandbox(repoRoot);
+		}
+	}
+
+	async function produceEvidence(reviewId, repoRoot, plan) {
+		const review = store.get("reviews", reviewId);
+		if (!review || !["pending", "thinking", "buffered"].includes(review.status)) return;
+		const revision = review.revisions.length;
+		const startedAt = Date.now();
+		store.patch("reviews", reviewId, { evidence: { status: "running", command: plan.command, revision, at: startedAt } });
+		const result = await runInSandbox({ repoRoot, cwd: plan.cwd, files: sandboxOverlay(store.all("reviews"), review), command: plan.command, timeoutMs: Math.max(10, Number(config.review?.testTimeoutSeconds) || 300) * 1000 });
+		const fresh = store.get("reviews", reviewId);
+		if (closing || !fresh) return;
+		if (result.error) {
+			store.patch("reviews", reviewId, { evidence: { status: "error", command: plan.command, error: result.error, revision } });
+			return;
+		}
+		const id = newId("tr");
+		store.upsert("testRuns", { id, sessionId: review.sessionId, cwd: plan.cwd, command: plan.command, source: "sandbox", status: "running", startedAt, createdAt: startedAt, reviewId, ...(review.taskId ? { taskId: review.taskId } : {}) });
+		const run = finishTestRun(id, { command: plan.command, output: result.output, exitCode: result.exitCode, sessionId: review.sessionId, cwd: plan.cwd, startedAt, source: "sandbox" });
+		if (fresh.revisions.length !== revision) return;
+		store.patch("reviews", reviewId, { evidence: { status: run.status === "passed" ? "passed" : "failed", command: plan.command, summary: run.summary, newFailures: run.newFailures, testRunId: id, revision, timedOut: result.timedOut, at: Date.now() } });
+		updateRisk(reviewId);
+		maybeEarnTrust(reviewId);
+	}
+
+	function maybeEarnTrust(reviewId) {
+		const review = store.get("reviews", reviewId);
+		if (!review || review.status !== "pending" || review.lockedBy) return;
+		const rules = config.review?.earnedTrust ?? {};
+		if (!rules.enabled) return;
+		if (!earnsTrust(review, approvalStats(store.all("reviews"), review.sessionId), rules)) return;
+		decideReview(reviewId, { decision: "approve" });
+		store.patch("reviews", reviewId, { auto: "earned trust: small, low risk, tests pass" });
+	}
+
+	function finishTask(task) {
+		for (const dependent of store.all("tasks").filter((t) => (t.deps ?? []).includes(task.id) && t.owner)) {
+			sendToSession(dependent.owner, { type: "task_unblocked", task: dependent, unblockedBy: task });
+		}
+		if (task.worktree?.path) addInbox({ kind: "cleanup", title: `Worktree for "${excerpt(task.title, 60)}" can be removed`, body: task.worktree.path, refId: task.id, path: "#/tasks" });
 	}
 
 	function applyModel(sessionId) {
@@ -350,7 +482,7 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		const now = Date.now();
 		switch (event.kind) {
 			case "agent_start":
-				store.patch("sessions", sessionId, { status: "working", currentPrompt: excerpt(event.prompt, 400), runStartedAt: now, runTurns: 0, runStartCost: session.usage?.cost ?? 0, lastActivity: now });
+				store.patch("sessions", sessionId, { status: "working", currentPrompt: excerpt(event.prompt, 400), runStartedAt: now, runTurns: 0, runStartCost: session.usage?.cost ?? 0, lastActivity: now, recentErrors: [], flags: {} });
 				store.appendEvent(sessionId, { kind: "agent_start", text: excerpt(event.prompt, 600) });
 				break;
 			case "turn_end":
@@ -362,7 +494,16 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 				store.appendEvent(sessionId, { kind: "tool", toolName: event.toolName, text: excerpt(event.summary, 300), toolCallId: event.toolCallId });
 				break;
 			case "tool_end":
-				if (event.isError) store.appendEvent(sessionId, { kind: "tool_error", toolName: event.toolName, text: excerpt(event.summary, 400) });
+				if (event.isError) {
+					store.appendEvent(sessionId, { kind: "tool_error", toolName: event.toolName, text: excerpt(event.summary, 400) });
+					const recentErrors = [...(session.recentErrors ?? []), { toolName: event.toolName, text: excerpt(event.summary, 200) }].slice(-5);
+					store.patch("sessions", sessionId, { recentErrors });
+					const repeated = repeatedFailure(recentErrors);
+					if (repeated && !session.flags?.stuck) {
+						store.patch("sessions", sessionId, { flags: { ...(session.flags ?? {}), stuck: now } });
+						addInbox({ kind: "stuck", sessionId, title: "Agent looks stuck", body: `${repeated.toolName} failed the same way 3 times: ${excerpt(repeated.text, 160)}`, path: `#/agents/${sessionId}` });
+					}
+				} else if (session.recentErrors?.length) store.patch("sessions", sessionId, { recentErrors: [] });
 				break;
 			case "assistant":
 				store.patch("sessions", sessionId, { lastMessage: excerpt(event.text, 500), lastActivity: now });
@@ -371,7 +512,20 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 			case "usage": {
 				const usage = { ...(session.usage ?? {}) };
 				for (const key of ["cost", "input", "output", "cacheRead", "cacheWrite"]) usage[key] = (usage[key] ?? 0) + (event[key] ?? 0);
-				store.patch("sessions", sessionId, { usage });
+				const model = event.model || session.model || "unknown";
+				const byModel = { ...(session.usageByModel ?? {}) };
+				const entry = { cost: 0, input: 0, output: 0, ...(byModel[model] ?? {}) };
+				for (const key of ["cost", "input", "output"]) entry[key] += event[key] ?? 0;
+				byModel[model] = entry;
+				store.patch("sessions", sessionId, { usage, usageByModel: byModel });
+				const limit = Number(config.budget?.perRun) || 0;
+				const runCost = usage.cost - (session.runStartCost ?? 0);
+				if (limit > 0 && runCost > limit && !session.flags?.budget) {
+					store.patch("sessions", sessionId, { flags: { ...(session.flags ?? {}), budget: now } });
+					const stop = Boolean(config.budget?.stop);
+					addInbox({ kind: "budget", sessionId, title: `Run passed $${limit.toFixed(2)}`, body: `This run has cost $${runCost.toFixed(2)}${stop ? ", so it was stopped" : ""}.`, path: `#/agents/${sessionId}` });
+					if (stop) sendToSession(sessionId, { type: "abort" });
+				}
 				break;
 			}
 			case "agent_end": {
@@ -383,6 +537,7 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 					store.upsert("results", {
 						id: newId("res"),
 						sessionId,
+						...taskTag(sessionId),
 						createdAt: now,
 						prompt: session.currentPrompt,
 						text: event.text ?? "",
@@ -401,10 +556,13 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 				store.patch("sessions", sessionId, { progress: { steps: event.steps ?? [], note: event.note, at: now } });
 				store.appendEvent(sessionId, { kind: "progress", text: excerpt(event.note ?? `${(event.steps ?? []).filter((s) => s.status === "done").length}/${(event.steps ?? []).length} steps`, 300) });
 				break;
-			case "summary":
+			case "summary": {
 				store.patch("sessions", sessionId, { summary: { text: event.text, at: now } });
+				const task = taskOf(sessionId);
+				if (task && event.text) store.patch("tasks", task.id, { notes: [...(task.notes ?? []), { text: `Run summary:\n${excerpt(event.text, 1500)}`, by: sessionId, at: now }] });
 				store.appendEvent(sessionId, { kind: "summary", text: excerpt(event.text, 800) });
 				break;
+			}
 			case "error":
 				store.appendEvent(sessionId, { kind: "error", text: excerpt(event.text, 600) });
 				break;
@@ -421,7 +579,8 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		const id = newId("rv");
 		const conflicts = findConflicts(body.sessionId, absPath);
 		const rule = matchesAutoApprove(config.review.autoApprove, { relPath, absPath: toPosix(absPath), sessionName: session?.name, tool: body.tool });
-		const auto = session?.trust === "auto" ? "session trust" : rule ? `rule ${rule.glob}` : undefined;
+		const auto = trustActive(session) ? "session trust" : rule ? `rule ${rule.glob}` : undefined;
+		const lockedBy = auto || body.held ? undefined : lockFor(body.sessionId, absPath);
 		if (!body.snippetOnly && ![...store.sessionBaselines(body.sessionId).keys()].some((p) => pathKey(p) === pathKey(absPath))) store.recordBaseline(body.sessionId, absPath, body.oldContent ?? "");
 		touchFile(body.sessionId, absPath);
 		const review = store.upsert("reviews", {
@@ -443,9 +602,12 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 			reason: body.reason,
 			status: auto ? "approved" : body.held ? "buffered" : "pending",
 			auto,
+			lockedBy,
+			...taskTag(body.sessionId),
 			createdAt: Date.now(),
 			decidedAt: auto ? Date.now() : undefined,
 		});
+		updateRisk(id);
 		store.appendEvent(body.sessionId, { kind: "review", text: `${auto ? `auto-approved (${auto})` : "review requested"}: ${relPath}`, reviewId: id });
 		if (conflicts.length && !body.held) {
 			addInbox({ kind: "conflict", sessionId: body.sessionId, refId: id, title: `Conflict on ${relPath}`, body: `Also touched by ${conflicts.map((c) => c.name).join(", ")}`, path: `#/review/${id}` });
@@ -453,6 +615,7 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		if (!auto) {
 			if (!body.held) announceReview(review);
 			requestExplain("reviews", id);
+			scheduleEvidence(id);
 		}
 		return store.get("reviews", id);
 	}
@@ -514,6 +677,8 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		if (!review) return { status: 404, body: { error: "review not found" } };
 		if (!["pending", "thinking"].includes(review.status)) return { status: 409, body: { error: `review is ${review.status}` } };
 		const decision = body.decision === "approve" ? "approved" : "denied";
+		const lock = review.lockedBy ? store.get("reviews", review.lockedBy) : undefined;
+		if (decision === "approved" && lock && ["pending", "thinking"].includes(lock.status)) return { status: 409, body: { error: `${sessionLabel(store.get("sessions", lock.sessionId))} has a change to this file waiting for review. Decide that one first.` } };
 		const latest = review.revisions.at(-1).content;
 		const content = typeof body.content === "string" ? body.content : latest;
 		const updated = store.patch("reviews", id, {
@@ -535,6 +700,12 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		});
 		store.appendEvent(review.sessionId, { kind: "review", text: `${decision}: ${review.path}${body.comment ? ` — ${excerpt(body.comment, 200)}` : ""}`, reviewId: id });
 		refreshWaiting(review.sessionId);
+		releaseLocks(id);
+		sendLookahead(review.sessionId);
+		if (decision === "approved" && review.explain?.status === "ready" && review.explain.mermaid) {
+			const session = store.get("sessions", review.sessionId);
+			knowledge.addNote({ target: knowledge.nodeForPath(review.absPath), text: `**${review.explain.title || `How ${review.path} changed`}**${review.explain.summary ? `\n\n${review.explain.summary}` : ""}`, role: "agent", session, name: session ? sessionLabel(session) : undefined, taskId: review.taskId, extra: { diagram: review.explain.mermaid, reviewId: id } });
+		}
 		return { status: 200, body: { review: publicView("reviews", updated), delivered } };
 	}
 
@@ -546,7 +717,7 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		if (!pending && !asking) store.patch("sessions", sessionId, { status: "working" });
 	}
 
-	function runTests({ sessionId, cwd, command }) {
+	function runTests({ sessionId, cwd, command, source = "hub", extra = {} }) {
 		const session = sessionId ? store.get("sessions", sessionId) : undefined;
 		const workdir = cwd || session?.cwd;
 		if (!workdir || !existsSync(workdir)) return { status: 400, body: { error: "no working directory" } };
@@ -554,8 +725,8 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		if (!cmd) return { status: 400, body: { error: "no test command detected" } };
 		const id = newId("tr");
 		const startedAt = Date.now();
-		store.upsert("testRuns", { id, sessionId, cwd: workdir, command: cmd, source: "hub", status: "running", startedAt, createdAt: startedAt, outputTail: "" });
-		const child = spawn(cmd, { cwd: workdir, shell: true, windowsHide: true, env: { ...process.env, FORCE_COLOR: "0", CARGO_TERM_COLOR: "never", NO_COLOR: "1" } });
+		store.upsert("testRuns", { id, sessionId, cwd: workdir, command: cmd, source, status: "running", startedAt, createdAt: startedAt, outputTail: "", ...(sessionId ? taskTag(sessionId) : {}), ...extra });
+		const child = spawn(cmd, { cwd: workdir, shell: true, windowsHide: true, env: cleanEnv() });
 		runningTests.set(id, child);
 		let output = "";
 		let flushTimer = null;
@@ -582,14 +753,18 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 
 	function finishTestRun(id, { command, output, exitCode, sessionId, cwd, startedAt, source }) {
 		const parsed = parseTestOutput(command, output, exitCode);
+		const sandboxed = source === "sandbox";
+		const previousRun = store.get("testRuns", id);
 		const history = store
 			.all("testRuns")
-			.filter((r) => r.id !== id && r.cwd === cwd && r.command === command && r.status !== "running")
+			.filter((r) => r.id !== id && r.cwd === cwd && r.command === command && r.status !== "running" && r.source !== "sandbox")
 			.sort((a, b) => b.createdAt - a.createdAt);
 		const comparison = compareRuns(history[0], parsed);
 		const changeMark = changeMarks.get(pathKey(cwd ?? "")) ?? 0;
 		const flaky = flakyTests([...history.slice(0, 9).reverse(), { ...parsed, changeMark }]);
 		const run = store.upsert("testRuns", {
+			...(previousRun ?? {}),
+			...(!previousRun && sessionId ? taskTag(sessionId) : {}),
 			id,
 			sessionId,
 			cwd,
@@ -607,8 +782,9 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 			changeMark,
 			newFailures: comparison.newFailures,
 			fixed: comparison.fixed,
-			flaky,
+			flaky: sandboxed ? [] : flaky,
 		});
+		if (sandboxed) return run;
 		if (sessionId) {
 			store.appendEvent(sessionId, { kind: "test", text: `${command}: ${parsed.status} (${parsed.summary.passed}✓ ${parsed.summary.failed}✗)`, testRunId: id });
 			store.patch("sessions", sessionId, { lastTest: { id, status: parsed.status, summary: parsed.summary, at: Date.now() } });
@@ -633,10 +809,19 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		const previous = prState.get(pr.id) ?? existing;
 		const sessionIds = new Set(existing?.sessionIds ?? []);
 		sessionIds.add(session.id);
-		const saved = store.upsert("prs", { ...pr, sessionIds: [...sessionIds], sessionId: existing?.sessionId ?? session.id, watched: watched || existing?.watched || false, lastPolled: Date.now(), createdAt: previous?.createdAt ?? Date.now() });
+		const taskId = existing?.taskId ?? taskOf(session.id)?.id;
+		const saved = store.upsert("prs", { ...pr, sessionIds: [...sessionIds], sessionId: existing?.sessionId ?? session.id, watched: watched || existing?.watched || false, lastPolled: Date.now(), createdAt: previous?.createdAt ?? Date.now(), ...(taskId ? { taskId } : {}) });
 		prState.set(pr.id, saved);
 		for (const change of prTransitions(previous, pr)) {
 			addInbox({ kind: "pr", sessionId: session.id, refId: pr.id, title: `PR #${pr.number} ${change}`, body: `${pr.repo}: ${pr.title}`, path: "#/prs" });
+			if (change === "checks failed") {
+				const failing = (pr.checks ?? []).filter((check) => ["failed", "error", "cancelled"].includes(check.state)).map((check) => check.name);
+				sendToSession(saved.sessionId, { type: "user_message", deliverAs: "followUp", text: `[pi hub] CI failed on PR #${pr.number} (${pr.repo})${failing.length ? `: ${failing.slice(0, 6).join(", ")}` : ""}. Look at the failing checks with \`gh pr checks ${pr.number} --repo ${pr.repo}\` and fix them.` });
+			}
+			if (change === "merged" && taskId) {
+				const task = store.get("tasks", taskId);
+				if (task && task.status !== "done") finishTask(store.patch("tasks", taskId, { status: "done", waitingFor: undefined, updatedAt: Date.now(), notes: [...(task.notes ?? []), { text: `PR #${pr.number} was merged.`, by: "hub", at: Date.now() }] }));
+			}
 		}
 		return saved;
 	}
@@ -788,6 +973,7 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		for (const sessionId of channels.keys()) {
 			sendToSession(sessionId, { type: "config", config });
 			applyModel(sessionId);
+			sendLookahead(sessionId);
 		}
 		return { config };
 	});
@@ -808,6 +994,7 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		channels.set(params.id, set);
 		markOnline(params.id, true);
 		applyModel(params.id);
+		sendLookahead(params.id, true);
 		req.on("close", () => {
 			set.delete(res);
 			if (!set.size) markOnline(params.id, false);
@@ -822,7 +1009,8 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 	});
 
 	route("POST", "/api/sessions/:id/state", ({ body, params }) => {
-		const session = store.patch("sessions", params.id, { ...pick(body, STATE_FIELDS), lastSeen: Date.now() });
+		const userPicked = body.modelPicked === "user" && store.get("sessions", params.id)?.modelChoice !== "@own";
+		const session = store.patch("sessions", params.id, { ...pick(body, STATE_FIELDS), ...(userPicked ? { modelChoice: "@own" } : {}), lastSeen: Date.now() });
 		return session ? { session } : [404, { error: "unknown session" }];
 	});
 
@@ -903,7 +1091,8 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 	route("POST", "/api/sessions/:id/abort", ({ params }) => ({ delivered: sendToSession(params.id, { type: "abort" }) }));
 	route("POST", "/api/sessions/:id/summarize", ({ params }) => ({ delivered: sendToSession(params.id, { type: "summarize" }) }));
 	route("POST", "/api/sessions/:id/trust", ({ params, body }) => {
-		const session = store.patch("sessions", params.id, { trust: body.mode === "auto" ? "auto" : "review" });
+		const minutes = Number(body.minutes) || 0;
+		const session = store.patch("sessions", params.id, { trust: body.mode === "auto" ? "auto" : "review", trustUntil: body.mode === "auto" && minutes > 0 ? Date.now() + minutes * 60_000 : undefined, trustMinutes: body.mode === "auto" && minutes > 0 ? minutes : undefined });
 		if (session) sendToSession(params.id, { type: "trust", mode: session.trust });
 		return { session };
 	});
@@ -974,6 +1163,8 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		const chat = body.note ? [...review.chat, { role: "agent", text: body.note, at: Date.now(), revision: revisions.length }] : review.chat;
 		const oldContent = typeof body.oldContent === "string" ? body.oldContent : review.oldContent;
 		store.patch("reviews", params.id, { revisions, chat, oldContent, stats: lineStats(oldContent, body.content), status: review.status === "thinking" ? "pending" : review.status });
+		updateRisk(params.id);
+		scheduleEvidence(params.id);
 		if (review.status !== "buffered") notify({ kind: "review", title: `Revision v${revisions.length}: ${review.path}`, body: body.note ?? "", path: `#/review/${params.id}` });
 		return { revision: revisions.length };
 	});
@@ -981,7 +1172,8 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		const review = store.get("reviews", params.id);
 		if (!review) return [404, { error: "review not found" }];
 		if (review.status !== "buffered") return { status: review.status };
-		const promoted = store.patch("reviews", params.id, { status: "pending", conflicts: findConflicts(review.sessionId, review.absPath) });
+		const promoted = store.patch("reviews", params.id, { status: "pending", conflicts: findConflicts(review.sessionId, review.absPath), lockedBy: lockFor(review.sessionId, review.absPath) });
+		updateRisk(params.id);
 		announceReview(promoted);
 		return { status: "pending" };
 	});
@@ -989,13 +1181,17 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		const review = store.get("reviews", params.id);
 		if (!review) return [404, { error: "review not found" }];
 		if (["pending", "thinking", "stale", "buffered"].includes(review.status)) store.patch("reviews", params.id, { status: "cancelled", cancelReason: body.reason });
+		releaseLocks(params.id);
 		resolveInbox((item) => item.refId === params.id && item.kind === "review", { outcome: "cancelled" });
 		refreshWaiting(review.sessionId);
 		return { ok: true };
 	});
 	route("POST", "/api/reviews/:id/applied", ({ params, body }) => {
 		const review = store.patch("reviews", params.id, { applied: body.ok !== false, applyError: body.error });
-		if (review && body.ok !== false) knowledge.touchPath(review.absPath);
+		if (review && body.ok !== false) {
+			knowledge.touchPath(review.absPath);
+			knowledge.markStale(review.absPath, { reviewId: params.id, path: review.path });
+		}
 		return review ? { ok: true } : [404, { error: "review not found" }];
 	});
 
@@ -1019,8 +1215,17 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 			files: files.map((f) => ({ ...f, absPath: join(body.root ?? session?.cwd ?? "", f.path) })),
 			stats,
 			status: "open",
+			...taskTag(body.sessionId),
 			createdAt: Date.now(),
 		});
+		for (const f of changeset.files) knowledge.markStale(f.absPath, { changesetId: changeset.id, path: f.path });
+		if (changeset.kind === "turn" && config.review?.testEvidence !== false) {
+			const plan = evidencePlan(session);
+			if (plan) {
+				const started = runTests({ sessionId: body.sessionId, cwd: plan.cwd, command: plan.command, source: "changeset", extra: { changesetId: changeset.id, ...(changeset.taskId ? { taskId: changeset.taskId } : {}) } });
+				if (started.status === 200) store.patch("changesets", changeset.id, { evidence: { testRunId: started.body.id, command: plan.command } });
+			}
+		}
 		for (const f of changeset.files) touchFile(body.sessionId, f.absPath);
 		const label = changeset.kind === "turn" ? "Turn changes" : "Changes made by bash";
 		addInbox({ kind: "changeset", sessionId: body.sessionId, refId: changeset.id, title: `${label}: ${files.length} file${files.length === 1 ? "" : "s"} (+${stats.added} −${stats.removed})`, body: changeset.title, path: `#/changeset/${changeset.id}` });
@@ -1036,6 +1241,21 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 	route("GET", "/api/changesets/:id", ({ params }) => {
 		const changeset = store.get("changesets", params.id);
 		return changeset ? { changeset } : [404, { error: "changeset not found" }];
+	});
+	route("POST", "/api/changesets/:id/feedback", ({ params, body }) => {
+		const changeset = store.get("changesets", params.id);
+		if (!changeset) return [404, { error: "changeset not found" }];
+		const comments = (Array.isArray(body.lineComments) ? body.lineComments : []).filter((c) => c?.path && c?.text).slice(0, 50);
+		const text = String(body.text ?? "").trim();
+		if (!text && !comments.length) return [400, { error: "write what should change" }];
+		const lines = [`[pi hub] The reviewer sent back your ${changeset.kind === "turn" ? "turn" : "bash"} changes (${changeset.files.map((f) => f.path).slice(0, 6).join(", ")}). They are still on disk; change them as asked.`];
+		if (text) lines.push(`Reviewer: ${text}`);
+		for (const comment of comments) lines.push(`- ${comment.path}${comment.line ? `:${comment.line}` : ""}: ${comment.text}`);
+		const feedback = [...(changeset.feedback ?? []), { text, lineComments: comments, at: Date.now() }];
+		store.patch("changesets", params.id, { feedback });
+		const delivered = sendToSession(changeset.sessionId, { type: "user_message", text: lines.join("\n"), deliverAs: "followUp" });
+		store.appendEvent(changeset.sessionId, { kind: "changeset", text: `sent back: ${excerpt(text || comments[0]?.text, 200)}`, changesetId: changeset.id });
+		return { delivered };
 	});
 	route("POST", "/api/changesets/:id/resolve", ({ params, body }) => {
 		const changeset = store.get("changesets", params.id);
@@ -1161,14 +1381,27 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		const notes = body.note ? [...(previous.notes ?? []), { text: body.note, by: body.by ?? "human", at: Date.now() }] : previous.notes;
 		const { note: _note, by: _by, learned: _learned, links: _links, sessionId: _sessionId, ...fields } = body;
 		const session = role === "agent" ? store.get("sessions", body.sessionId ?? body.by) : undefined;
+		let gate;
+		if (role === "agent") {
+			const actor = body.sessionId ?? body.by;
+			const unknown = Object.keys(fields).filter((key) => !["status", "owner", "deps"].includes(key));
+			if (unknown.length) return [403, { error: `agents can change a task's status, owner, deps and notes, not ${unknown.join(", ")}` }];
+			if (fields.owner !== undefined && fields.owner !== actor) return [403, { error: "agents can only assign a task to themselves" }];
+			if (previous.owner && previous.owner !== actor && fields.status !== undefined) return [403, { error: "this task belongs to another agent" }];
+			if (fields.status === "done" && previous.status !== "done") {
+				gate = doneGate(store.all("testRuns").filter((run) => run.taskId === params.id));
+				if (gate.reject) return [409, { error: `not done yet: ${gate.reject}. Fix the tests, run them again, then mark it done.` }];
+				fields.status = gate.status;
+				fields.waitingFor = gate.status === "review" ? gate.reason : undefined;
+			}
+		} else if (fields.status && fields.status !== "review") fields.waitingFor = undefined;
 		const knowledgeAdded = body.learned?.length || body.links?.length ? knowledge.recordLearned({ taskId: params.id, notes: body.learned, links: body.links, role, session, name: session ? sessionLabel(session) : undefined }) : { added: [], errors: [] };
 		const task = store.patch("tasks", params.id, { ...fields, notes, updatedAt: Date.now() });
-		if (fields.owner && fields.owner !== previous.owner) sendToSession(fields.owner, { type: "task_assigned", task });
-		if (fields.status === "done" && previous.status !== "done") {
-			for (const dependent of store.all("tasks").filter((t) => (t.deps ?? []).includes(params.id) && t.owner)) {
-				sendToSession(dependent.owner, { type: "task_unblocked", task: dependent, unblockedBy: task });
-			}
+		if (fields.owner && fields.owner !== previous.owner) {
+			if (role !== "agent") sendToSession(fields.owner, { type: "task_assigned", task });
+			applyModel(fields.owner);
 		}
+		if (task.status === "done" && previous.status !== "done") finishTask(task);
 		return { task, knowledge: { added: knowledgeAdded.added.length, errors: knowledgeAdded.errors, recorded: knowledge.learnedFor(params.id).length } };
 	});
 	route("DELETE", "/api/tasks/:id", ({ params }) => {
@@ -1179,6 +1412,38 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		return { ok: true };
 	});
 
+	route("GET", "/api/tasks/:id/work", ({ params }) => {
+		if (!store.get("tasks", params.id)) return [404, { error: "task not found" }];
+		const mine = (coll) => store.all(coll).filter((item) => item.taskId === params.id).sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+		return {
+			reviews: mine("reviews").map((r) => ({ id: r.id, path: r.path, status: r.status, stats: r.stats, risk: r.risk?.level, evidence: r.evidence?.status, createdAt: r.createdAt })),
+			changesets: mine("changesets").map((c) => ({ id: c.id, title: c.title, kind: c.kind, status: c.status, files: c.files.length, stats: c.stats, createdAt: c.createdAt })),
+			testRuns: mine("testRuns").map((t) => ({ id: t.id, command: t.command, status: t.status, source: t.source, summary: t.summary, createdAt: t.createdAt })),
+			prs: mine("prs").map((p) => ({ id: p.id, repo: p.repo, number: p.number, title: p.title, state: p.state, checksState: p.checksState, url: p.url })),
+			results: mine("results").map((r) => ({ id: r.id, text: excerpt(r.text, 300), cost: r.cost, createdAt: r.createdAt })),
+		};
+	});
+	route("POST", "/api/tasks/:id/worktree/remove", ({ params }) => {
+		const task = store.get("tasks", params.id);
+		if (!task?.worktree?.path) return [404, { error: "this task has no worktree" }];
+		const { path, branch, repoRoot } = task.worktree;
+		const removed = spawnSync("git", ["-C", repoRoot ?? path, "worktree", "remove", path], { encoding: "utf8", windowsHide: true });
+		if (removed.status !== 0) return [409, { error: (removed.stderr || "git worktree remove failed").trim() }];
+		const deleted = branch && repoRoot ? spawnSync("git", ["-C", repoRoot, "branch", "-d", branch], { encoding: "utf8", windowsHide: true }) : undefined;
+		store.patch("tasks", params.id, { worktree: undefined, notes: [...(task.notes ?? []), { text: `Removed worktree ${path}${deleted?.status === 0 ? ` and branch ${branch}` : ""}.`, by: "human", at: Date.now() }] });
+		resolveInbox((item) => item.kind === "cleanup" && item.refId === params.id, { outcome: "removed" });
+		return { ok: true, branchDeleted: deleted?.status === 0, branchError: deleted && deleted.status !== 0 ? (deleted.stderr || "").trim() : undefined };
+	});
+	route("POST", "/api/reviews/approve-safe", () => {
+		const approved = [];
+		for (const review of store.all("reviews")) {
+			if (review.status !== "pending" || review.lockedBy || review.risk?.level !== "low" || review.evidence?.status !== "passed") continue;
+			const result = decideReview(review.id, { decision: "approve" });
+			if (result.status === 200) approved.push({ id: review.id, path: review.path, delivered: result.body.delivered });
+		}
+		return { approved };
+	});
+	route("POST", "/api/knowledge/notes/:id/confirm", ({ params }) => (knowledge.confirmNote(params.id) ? { ok: true } : [404, { error: "note not found" }]));
 	route("POST", "/api/tests/run", ({ body }) => {
 		const result = runTests(body);
 		return [result.status, result.body];
@@ -1217,7 +1482,10 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 	});
 	route("GET", "/api/knowledge/brief", ({ url }) => {
 		const path = url.searchParams.get("path") ?? "";
-		return { text: knowledge.briefForPath(path), notes: knowledge.notesForPrompt(path) };
+		const session = store.get("sessions", url.searchParams.get("session") ?? "");
+		const task = session ? taskOf(session.id) : undefined;
+		const focus = { files: session?.filesTouched ?? [], text: [task?.title, task?.description, session?.currentPrompt].filter(Boolean).join(" ") };
+		return { text: knowledge.briefForPath(path), notes: knowledge.notesForPrompt(path, focus), contracts: knowledge.contractsFor(path) };
 	});
 	route("POST", "/api/knowledge/repos", async ({ body }) => {
 		const path = String(body.path ?? "").trim();
@@ -1281,7 +1549,9 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 				: "";
 		pendingSpawns.push({ cwd: pathKey(cwd), trust: body.trust === "auto" ? "auto" : "review", mode: body.mode === "checkpoint" ? "checkpoint" : "gate", taskId: task?.id, expires: Date.now() + 10 * 60_000 });
 		const reference = store.all("sessions").find((s) => s.online && s.tmuxSocket);
-		const extraArgs = typeof body.model === "string" && body.model.trim() ? ["--model", body.model.trim()] : [];
+		const spawnModel = (typeof body.model === "string" && body.model.trim()) || task?.model || "";
+		const extraArgs = spawnModel ? ["--model", spawnModel] : [];
+		if (task && worktree) store.patch("tasks", task.id, { worktree: { path: worktree.path, branch: worktree.branch, repoRoot: worktree.repoRoot } });
 		const result = await spawnAgent({ cwd, prompt, name: body.name || task?.title, piCommand: config.piCommand ?? "pi", tmuxSocket: reference?.tmuxSocket, termProgram: reference?.termProgram, extraArgs });
 		log(`spawn ${cwd} via ${result.via} ok=${result.ok}`);
 		return { ...result, cwd, branch: worktree?.branch };
@@ -1355,7 +1625,27 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		});
 	}
 
+	let closing = false;
+	const tickTimer = setInterval(() => {
+		const now = Date.now();
+		for (const session of store.all("sessions")) {
+			if (session.trust === "auto" && session.trustUntil && now >= session.trustUntil) {
+				store.patch("sessions", session.id, { trust: "review", trustUntil: undefined });
+				sendToSession(session.id, { type: "trust", mode: "review" });
+				store.appendEvent(session.id, { kind: "trust", text: "auto-approve expired, back to review" });
+			}
+			const stallMs = (Number(config.stallMinutes) || 10) * 60_000;
+			if (session.online && session.status === "working" && session.lastActivity && now - session.lastActivity > stallMs && !session.flags?.stalled) {
+				store.patch("sessions", session.id, { flags: { ...(session.flags ?? {}), stalled: now } });
+				addInbox({ kind: "stalled", sessionId: session.id, title: "Agent has gone quiet", body: `No activity for ${Math.round((now - session.lastActivity) / 60_000)} minutes while working.`, path: `#/agents/${session.id}` });
+			}
+		}
+	}, 30_000);
+	tickTimer.unref?.();
+
 	function close() {
+		closing = true;
+		clearInterval(tickTimer);
 		knowledge.close();
 		clearTimeout(prTimer);
 		clearInterval(pruneTimer);

@@ -13,6 +13,34 @@ function splitPath(path) {
 	return index < 0 ? { dir: "", base: value } : { dir: value.slice(0, index + 1), base: value.slice(index + 1) };
 }
 
+function Digest({ state }) {
+	const start = new Date();
+	start.setHours(0, 0, 0, 0);
+	const since = start.getTime();
+	const repoOf = (sessionId) => sessionOf(sessionId)?.repo ?? "other";
+	const rows = new Map();
+	const row = (repo) => rows.get(repo) ?? rows.set(repo, { repo, approved: 0, denied: 0, kept: 0, runs: 0, cost: 0, done: [] }).get(repo);
+	for (const r of state.reviews.values()) {
+		if ((r.decidedAt ?? 0) < since) continue;
+		if (r.status === "approved") row(repoOf(r.sessionId)).approved++;
+		if (r.status === "denied") row(repoOf(r.sessionId)).denied++;
+	}
+	for (const c of state.changesets.values()) if ((c.decidedAt ?? 0) >= since && c.status !== "reverted") row(repoOf(c.sessionId)).kept++;
+	for (const res of state.results.values()) {
+		if ((res.createdAt ?? 0) < since) continue;
+		const entry = row(repoOf(res.sessionId));
+		entry.runs++;
+		entry.cost += res.cost ?? 0;
+	}
+	for (const t of state.tasks.values()) if (t.status === "done" && (t.updatedAt ?? 0) >= since) row(t.owner ? repoOf(t.owner) : "other").done.push(t.title);
+	const list = [...rows.values()].filter((r) => r.approved + r.denied + r.kept + r.runs + r.done.length).sort((a, b) => b.approved + b.runs - (a.approved + a.runs));
+	if (!list.length) return null;
+	return html`<div class="card digest">
+		<div class="row"><h3>Today</h3><span class="spacer"></span><span class="tiny faint">${money(list.reduce((sum, r) => sum + r.cost, 0))} across ${list.reduce((sum, r) => sum + r.runs, 0)} runs</span></div>
+		${list.map((r) => html`<div class="digest-row"><span class="mono">${r.repo}</span><span class="tiny muted">${[r.approved && `${r.approved} approved`, r.denied && `${r.denied} denied`, r.kept && `${r.kept} changesets kept`, r.runs && `${r.runs} runs · ${money(r.cost)}`].filter(Boolean).join(" · ")}</span>${r.done.length ? html`<span class="tiny" style="color:var(--ok)">✓ ${r.done.join(", ")}</span>` : null}</div>`)}
+	</div>`;
+}
+
 function ResultRow({ result, active }) {
 	const session = sessionOf(result.sessionId);
 	return html`<div class=${`list-row ${active ? "active" : ""}`} style=${`--c:${colorOf(session)}`} onClick=${() => navigate(`#/results/${encodeURIComponent(result.id)}`)}>
@@ -31,6 +59,7 @@ function ResultRow({ result, active }) {
 				${result.turns != null ? html`<span>↻ ${result.turns} turns</span>` : null}
 				${result.cost ? html`<span>${money(result.cost)}</span>` : null}
 				${result.files?.length ? html`<span>✎ ${result.files.length} files</span>` : null}
+				${result.taskId ? html`<span title="Task">☐ ${excerpt(useStore().tasks.get(result.taskId)?.title ?? "task", 30)}</span>` : null}
 			</div>
 		</div>
 	</div>`;
@@ -122,6 +151,7 @@ export function ResultsView({ id }) {
 			<span class="spacer"></span>
 			<input class="input" style="width:280px" placeholder="Search prompt, text, session…" value=${query} onInput=${(e) => setQuery(e.target.value)} />
 		</div>
+		<${Digest} state=${state} />
 		${all.length
 			? html`<div class="split list-first">
 					<div class="card" style="padding:8px;min-width:0;align-self:start">

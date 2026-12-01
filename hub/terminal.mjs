@@ -127,7 +127,7 @@ export function createWorktree(cwd, name) {
 	const branch = `agent/${slug}-${Date.now().toString(36)}`;
 	const added = spawnSync("git", ["-C", repoRoot, "worktree", "add", "-b", branch, target], { encoding: "utf8", windowsHide: true });
 	if (added.status !== 0) return { error: (added.stderr || added.stdout || "git worktree add failed").trim() };
-	return { path: target, branch };
+	return { path: target, branch, repoRoot };
 }
 
 export async function spawnAgent(options) {

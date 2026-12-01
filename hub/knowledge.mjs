@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, relative } from "node:path";
+import { basename, isAbsolute, join, relative } from "node:path";
 import { canonicalPath } from "./paths.mjs";
 import { newId } from "./store.mjs";
 import { canonicalRepoRoot, scanRepo } from "./knowledge-scan.mjs";
-import { ROOT_ID, buildModel, describeNode, repoMarkdown, repoNodeId, resolveTarget, searchNodes, viewGraph, workspaceMarkdown } from "./knowledge-graph.mjs";
+import { ROOT_ID, buildModel, describeNode, fileNodeId, repoMarkdown, repoNodeId, resolveTarget, searchNodes, viewGraph, workspaceMarkdown } from "./knowledge-graph.mjs";
+import { rankNotes } from "./workflow.mjs";
 import { changeDiagram } from "./change-diagram.mjs";
 
 const RESCAN_AFTER_MS = 10 * 60_000;
@@ -219,12 +220,63 @@ export function createKnowledge({ store, dir, pathKey, log = () => {} }) {
 		return { added, errors };
 	}
 
-	function addNote({ target, text, role, session, name, taskId }) {
+	function looseTarget(target, session) {
+		const value = String(target ?? "").trim().replace(/\\/g, "/");
+		const explicit = value.match(/^file:([^:]+):(.+)$/);
+		if (explicit && store.get("repos", explicit[1])) return value;
+		const repo = session ? repoForPath(session.repoRoot || session.cwd || "") : undefined;
+		if (!repo || !value || value.startsWith("..")) return undefined;
+		const absolute = isAbsolute(value) ? value : join(repo.root, value);
+		if (!existsSync(absolute) || !statSync(absolute).isFile()) return undefined;
+		return nodeForPath(absolute);
+	}
+
+	function nodeForPath(absPath) {
+		const repo = repoForPath(absPath);
+		if (!repo) return undefined;
+		const rel = relativeInRepo(canonicalPath(repo.root), canonicalPath(absPath));
+		return rel && !rel.startsWith("..") ? fileNodeId(repo.id, rel) : repoNodeId(repo.id);
+	}
+
+	function markStale(absPath, reason = {}) {
+		const target = nodeForPath(absPath);
+		if (!target) return 0;
+		const now = Date.now();
+		let count = 0;
+		for (const note of store.all("notes")) {
+			const onFile = note.target === target || note.target.startsWith(`sym:${target.slice(5)}#`);
+			if (!onFile || note.stale || (reason.reviewId && note.reviewId === reason.reviewId) || now - note.createdAt < 2000) continue;
+			store.patch("notes", note.id, { stale: { since: now, ...reason } });
+			count++;
+		}
+		return count;
+	}
+
+	function confirmNote(id) {
+		const note = store.get("notes", id);
+		if (!note) return false;
+		store.patch("notes", id, { stale: undefined, confirmedAt: Date.now() });
+		return true;
+	}
+
+	function contractsFor(path) {
+		const repo = path ? repoForPath(path) : undefined;
+		if (!repo || !scans.has(repo.id)) return [];
+		const self = repoNodeId(repo.id);
+		return view(ROOT_ID)
+			.edges.filter((edge) => (edge.from === self || edge.to === self) && edge.kind !== "import")
+			.slice(0, 8)
+			.map((edge) => edge.sentence);
+	}
+
+	function addNote({ target, text, role, session, name, taskId, extra = {} }) {
 		const body = String(text ?? "").trim();
 		if (!body) return { error: "note text is required", status: 400 };
-		const id = targetFor(target, session);
+		const id = targetFor(target, session) ?? looseTarget(target, session);
 		if (!id) return { error: `nothing in the graph matches "${target}"`, status: 404 };
-		return { note: store.upsert("notes", { id: newId("note"), target: id, text: body.slice(0, MAX_NOTE), createdAt: Date.now(), ...authorOf(role, session, name), ...taskFor(taskId, role, session) }) };
+		const fresh = store.upsert("notes", { id: newId("note"), target: id, text: body.slice(0, MAX_NOTE), createdAt: Date.now(), ...authorOf(role, session, name), ...taskFor(taskId, role, session), ...extra });
+		if (!currentModel().nodes.has(id)) invalidate();
+		return { note: fresh };
 	}
 
 	function addLink({ from, to, label, role, session, name, taskId }) {
@@ -248,18 +300,19 @@ export function createKnowledge({ store, dir, pathKey, log = () => {} }) {
 		return describeNode(currentModel(), repoNodeId(repo.id)).slice(0, 4000);
 	}
 
-	function notesForPrompt(path) {
+	function notesForPrompt(path, focus = {}) {
 		const repo = path ? repoForPath(path) : undefined;
 		if (!repo) return [];
 		const current = currentModel();
 		const prefix = [repoNodeId(repo.id), `dir:${repo.id}:`, `file:${repo.id}:`, `sym:${repo.id}:`];
 		const shared = (note) => note.target === ROOT_ID;
-		return store
+		const recent = store
 			.all("notes")
 			.filter((note) => shared(note) || note.target === prefix[0] || prefix.slice(1).some((p) => note.target.startsWith(p)))
 			.sort((a, b) => b.createdAt - a.createdAt)
-			.slice(0, 8)
-			.map((note) => ({ where: shared(note) ? "workspace" : current.nodes.get(note.target)?.path || repo.name, text: note.text.slice(0, 300), by: note.byName, fromUser: note.by === "human" }));
+			.slice(0, 40)
+			.map((note) => ({ id: note.id, where: shared(note) ? "workspace" : current.nodes.get(note.target)?.path || repo.name, text: note.text.slice(0, 300), by: note.byName, fromUser: note.by === "human", stale: Boolean(note.stale) }));
+		return rankNotes(recent, focus).slice(0, 8);
 	}
 
 	function diagramFor(files, path) {
@@ -276,5 +329,5 @@ export function createKnowledge({ store, dir, pathKey, log = () => {} }) {
 		timers.clear();
 	}
 
-	return { addRepo, removeRepo, scan, schedule, touchPath, view, search: (query) => searchNodes(currentModel(), query), repoOf: (id) => currentModel().nodes.get(id)?.repo, labelOf: (id) => currentModel().nodes.get(id)?.label, addNote, addLink, recordLearned, learnedFor, describe, briefForPath, notesForPrompt, diagramFor, targetFor, repoForPath, writeDocs, close, dir };
+	return { addRepo, removeRepo, scan, schedule, touchPath, view, search: (query) => searchNodes(currentModel(), query), repoOf: (id) => currentModel().nodes.get(id)?.repo, labelOf: (id) => currentModel().nodes.get(id)?.label, addNote, addLink, recordLearned, learnedFor, describe, briefForPath, notesForPrompt, contractsFor, markStale, confirmNote, nodeForPath, activeTaskOf, diagramFor, targetFor, repoForPath, writeDocs, close, dir };
 }

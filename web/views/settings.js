@@ -25,6 +25,10 @@ function withDefaults(config) {
 	base.openBrowserOnReview ??= true;
 	base.piCommand ??= "pi";
 	base.models = { default: "", ...(base.models ?? {}) };
+	base.budget = { perRun: 0, stop: false, ...(base.budget ?? {}) };
+	base.stallMinutes ??= 10;
+	base.review.testTimeoutSeconds ??= 300;
+	base.review.earnedTrust = { enabled: false, maxLines: 20, ...(base.review.earnedTrust ?? {}) };
 	return base;
 }
 
@@ -171,6 +175,10 @@ export function SettingsView() {
 			payload.summaries.minTurns = Number(payload.summaries.minTurns) || 0;
 			payload.prPollSeconds = Math.max(15, Number(payload.prPollSeconds) || 90);
 			payload.piCommand = payload.piCommand?.trim() || "pi";
+			payload.budget.perRun = Math.max(0, Number(payload.budget.perRun) || 0);
+			payload.stallMinutes = Math.max(1, Number(payload.stallMinutes) || 10);
+			payload.review.testTimeoutSeconds = Math.max(10, Number(payload.review.testTimeoutSeconds) || 300);
+			payload.review.earnedTrust.maxLines = Math.max(1, Number(payload.review.earnedTrust.maxLines) || 20);
 			const { config } = await api("PUT", "/api/config", { ...(state.config ?? {}), ...payload });
 			state.config = config;
 			setDraft(withDefaults(config));
@@ -241,6 +249,11 @@ export function SettingsView() {
 				</div>
 				<${NumberField} label="Diff context lines" value=${draft.review.contextLines} onChange=${(v) => update((d) => (d.review.contextLines = v))} />
 				<${Switch} on=${draft.review.lookahead !== false} onChange=${(v) => update((d) => (d.review.lookahead = v))} label="Let agents prepare the next change while you review" />
+				<${Switch} on=${draft.review.adaptiveBuffer !== false} onChange=${(v) => update((d) => (d.review.adaptiveBuffer = v))} label="Set how far ahead each agent works from how often you approve it" />
+				<${Switch} on=${draft.review.testEvidence !== false} onChange=${(v) => update((d) => (d.review.testEvidence = v))} label="Run the tests on every change in a sandbox before you review it" />
+				<${NumberField} label="Sandbox test time limit" value=${draft.review.testTimeoutSeconds} min=${10} suffix="seconds" onChange=${(v) => update((d) => (d.review.testTimeoutSeconds = v))} />
+				<${Switch} on=${Boolean(draft.review.earnedTrust?.enabled)} onChange=${(v) => update((d) => (d.review.earnedTrust = { ...d.review.earnedTrust, enabled: v }))} label="Earned trust: auto-approve small, low-risk changes whose tests pass, from agents you approve 90% of the time" />
+				<${NumberField} label="Earned trust: largest change" value=${draft.review.earnedTrust?.maxLines ?? 20} min=${1} suffix="lines" onChange=${(v) => update((d) => (d.review.earnedTrust = { ...d.review.earnedTrust, maxLines: v }))} />
 				<${Switch} on=${draft.review.explainDiagrams !== false} onChange=${(v) => update((d) => (d.review.explainDiagrams = v))} label="Draw a Mermaid diagram explaining complex changes" />
 				<${Switch} on=${draft.openBrowserOnReview !== false} onChange=${(v) => update((d) => (d.openBrowserOnReview = v))} label="Open the browser when a review arrives" />
 			<//>
@@ -254,6 +267,13 @@ export function SettingsView() {
 					</select>
 				</label>
 				<div class="tiny faint">${models.length ? `${models.length} models reported by connected agents. Agents without a key for the chosen model keep their own and show an error.` : "Models appear here once an agent connects."}</div>
+			<//>
+
+			<${Section} title="Attention" sub="What counts as needing you, and when to step in">
+				<${Switch} on=${Boolean(draft.notifications.digest)} onChange=${(v) => update((d) => (d.notifications.digest = v))} label="Only alert me for things that block on me. Finished runs and PR news wait quietly in the inbox" />
+				<${NumberField} label="Flag an agent as quiet after" value=${draft.stallMinutes} min=${1} suffix="minutes" onChange=${(v) => update((d) => (d.stallMinutes = v))} />
+				<${NumberField} label="Cost limit per run (0 = none)" value=${draft.budget.perRun} min=${0} suffix="USD" onChange=${(v) => update((d) => (d.budget.perRun = v))} />
+				<${Switch} on=${Boolean(draft.budget.stop)} onChange=${(v) => update((d) => (d.budget.stop = v))} label="Stop a run when it passes the limit" />
 			<//>
 
 			<${Section} title="Summaries" sub="Ask agents to summarize their run when they finish">

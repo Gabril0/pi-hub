@@ -246,5 +246,25 @@ await call("POST", `/api/reviews/${checkout.id}/diagram`, {
 	mermaid: 'sequenceDiagram\n  actor C as Customer\n  participant W as storefront-web\n  participant A as orders-api (new /checkout)\n  participant S as Stripe\n  participant D as Postgres\n  participant B as billing-worker\n  C->>W: Confirm cart\n  W->>A: POST /checkout\n  A->>S: Fetch quote\n  S-->>A: Quote\n  A->>D: Save order\n  A--)B: orders.checkout event\n  A-->>W: Order\n  B->>S: Charge customer',
 });
 
+const { reviewRisk } = await import("../hub/workflow.mjs");
+const waiting = hub.store.all("reviews").filter((r) => r.status === "pending").sort((a, b) => a.createdAt - b.createdAt);
+const testedWith = (review, evidence) => {
+	const next = hub.store.patch("reviews", review.id, { evidence });
+	hub.store.patch("reviews", review.id, { risk: reviewRisk(next) });
+};
+if (waiting[0]) testedWith(waiting[0], { status: "passed", command: "cargo test", summary: { passed: 12, failed: 0, skipped: 0 }, revision: 1 });
+if (waiting[1]) testedWith(waiting[1], { status: "failed", command: "cargo test", summary: { passed: 10, failed: 2, skipped: 0 }, newFailures: ["parity::odd_numbers", "chant::order"], revision: 1 });
+if (waiting[2]) testedWith(waiting[2], { status: "running", command: "npm test", revision: 1 });
+if (waiting[0]) await call("POST", "/api/reviews", { sessionId: "demo-web-2", tool: "edit", path: waiting[0].path, absPath: waiting[0].absPath, oldContent: "", newContent: "fn main() {}\n" });
+const lintError = { kind: "tool_end", toolName: "bash", isError: true, summary: "npm ERR! Missing script: \"lint\"" };
+await call("POST", "/api/sessions/demo-web/events", { events: [lintError, lintError, lintError] });
+await call("PATCH", `/api/tasks/${t3.task.id}`, { sessionId: "demo-web", status: "done" });
+const eventsNote = hub.store.all("notes").find((note) => note.text.startsWith("Events are published"));
+if (eventsNote) hub.store.patch("notes", eventsNote.id, { stale: { since: Date.now(), path: "src/events.rs" } });
+const api = hub.store.get("sessions", "demo-api");
+hub.knowledge.addNote({ target: `repo:${repoIds["orders-api"]}`, text: "**Checkout from cart to billing**\n\nThe API quotes the payment, commits the order, then billing reacts to the event.", role: "agent", session: api, name: "api", extra: { diagram: "sequenceDiagram\n  participant W as storefront-web\n  participant A as orders-api\n  participant B as billing-worker\n  W->>A: POST /checkout\n  A--)B: orders.checkout" } });
+hub.store.patch("sessions", "demo-sdk", { bufferDepth: 3, trust: "auto", trustUntil: Date.now() + 40 * 60_000, trustMinutes: 60 });
+hub.store.patch("sessions", "demo-rust", { usageByModel: { "anthropic/claude-opus-5-5": { cost: 0.31, input: 26000, output: 2100 }, "anthropic/claude-haiku-5-5": { cost: 0.07, input: 5000, output: 500 } } });
+
 writeFileSync(join(process.env.PI_HUB_DIR, "demo-url.txt"), hub.url());
 console.log(`demo hub: ${hub.url()}`);

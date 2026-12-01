@@ -1,5 +1,5 @@
 import { html, render, useEffect, useRef, useState } from "./vendor/preact-htm.js";
-import { connect, onInboxItem, onToast, openChangesets, openInbox, pendingReviews, sessionOf, sorted, useStore } from "./lib/store.js";
+import { connect, getState, onInboxItem, onToast, openChangesets, openInbox, pendingReviews, sessionOf, sorted, useStore } from "./lib/store.js";
 import { LineStats, Modal, SessionChip, colorOf, isTyping, navigate, sessionName, useRoute, useTick } from "./lib/util.js";
 import { chime } from "./lib/sound.js";
 import { TweenText, installMotion, useActivity } from "./lib/motion.js";
@@ -49,6 +49,7 @@ function Toasts() {
 	useEffect(
 		() =>
 			onInboxItem((item) => {
+				if (getState().config?.notifications?.digest && item.priority === "fyi") return;
 				push(item, 7000);
 				const prefs = state.config?.notifications;
 				if (prefs?.enabled === false || prefs?.kinds?.[item.kind] === false) return;
@@ -87,10 +88,12 @@ function Shell() {
 	const pending = [...reviews.map((item) => ({ type: "review", item })), ...changes.map((item) => ({ type: "changeset", item }))].sort((a, b) => (a.item.createdAt ?? 0) - (b.item.createdAt ?? 0));
 	const sessions = sorted(state.sessions, "createdAt", false);
 	const online = sessions.filter((s) => s.online);
-	const failing = [...state.testRuns.values()].filter((r) => r.status === "failed" && Date.now() - (r.createdAt ?? 0) < 3600_000).length;
+	const failing = [...state.testRuns.values()].filter((r) => r.status === "failed" && r.source !== "sandbox" && Date.now() - (r.createdAt ?? 0) < 3600_000).length;
+	const needsYou = inbox.filter((item) => item.priority !== "fyi").length;
+	const blocked = online.filter((s) => s.status === "waiting");
 	const openTasks = [...state.tasks.values()].filter((t) => t.status !== "done").length;
-	const badges = { inbox: inbox.length, reviews: reviews.length + changes.length, agents: online.length, tests: failing, tasks: openTasks };
-	const urgent = { inbox: true, reviews: true, tests: true };
+	const badges = { inbox: needsYou || inbox.length, reviews: reviews.length + changes.length, agents: online.length, tests: failing, tasks: openTasks };
+	const urgent = { inbox: needsYou > 0, reviews: true, tests: true };
 	const orb = useRef();
 	useActivity(orb, Math.min(online.filter((s) => s.status === "working").length / 2, 1));
 
@@ -178,9 +181,10 @@ function Shell() {
 					.filter((s) => s.online || Date.now() - (s.lastSeen ?? 0) < 6 * 3600_000)
 					.map((s) => html`<${SessionChip} key=${s.id} session=${s} showStatus=${true} on=${route.name === "agents" && route.id === s.id} onClick=${() => navigate(`#/agents/${encodeURIComponent(s.id)}`)} />`)}
 			</div>
-			<button class="btn sm" onClick=${() => setDialog("broadcast")} title="Message every online agent"><${Icon} name="broadcast" size=${14} />Broadcast</button>
-			<button class="btn sm primary" onClick=${() => setDialog("spawn")}><${Icon} name="plus" size=${14} />New agent</button>
-			<div class="link-led"><span class=${`led ${state.connected ? "on" : ""}`}></span>${state.connected ? "live" : state.loaded ? "reconnecting" : "connecting"}</div>
+			${blocked.length ? html`<a class="waiting-chip" href="#/inbox" title=${blocked.map((s) => sessionName(s)).join(", ")}><span class="waiting-dot"></span><${TweenText} value=${blocked.length} /><span class="waiting-label">waiting on you</span></a>` : null}
+			<button class="btn sm" onClick=${() => setDialog("broadcast")} title="Message every online agent"><${Icon} name="broadcast" size=${14} /><span class="btn-label">Broadcast</span></button>
+			<button class="btn sm primary" title="Start a new pi agent" onClick=${() => setDialog("spawn")}><${Icon} name="plus" size=${14} /><span class="btn-label">New agent</span></button>
+			<div class="link-led" title=${state.connected ? "live" : "reconnecting"}><span class=${`led ${state.connected ? "on" : ""}`}></span><span class="btn-label">${state.connected ? "live" : state.loaded ? "reconnecting" : "connecting"}</span></div>
 		</header>
 		<nav class="rail">
 			<div class="rail-section">Mission control</div>

@@ -2,13 +2,45 @@ import { html, useEffect, useMemo, useRef, useState } from "../vendor/preact-htm
 import { TweenText } from "../lib/motion.js";
 import { api, sessionOf, sorted, useStore } from "../lib/store.js";
 import { Empty, Modal, SessionChip, colorOf, sessionName, timeAgo, useTick } from "../lib/util.js";
-import { SpawnDialog } from "./agents.js";
+import { SpawnDialog, knownModels } from "./agents.js";
 
 function learnedCount(state, taskId) {
 	let count = 0;
 	for (const note of state.notes.values()) if (note.taskId === taskId) count++;
 	for (const link of state.graphLinks.values()) if (link.taskId === taskId) count++;
 	return count;
+}
+
+const WORK_STATUS = { approved: "ok", passed: "ok", accepted: "ok", MERGED: "ok", denied: "bad", failed: "bad", reverted: "bad", CLOSED: "bad" };
+
+function TaskWork({ task }) {
+	const state = useStore();
+	const [work, setWork] = useState(null);
+	const signal = [...state.reviews.values(), ...state.changesets.values(), ...state.testRuns.values(), ...state.prs.values()].filter((item) => item.taskId === task.id).map((item) => `${item.id}:${item.status ?? item.state}`).join(",");
+	useEffect(() => {
+		let alive = true;
+		api("GET", `/api/tasks/${encodeURIComponent(task.id)}/work`)
+			.then((data) => alive && setWork(data))
+			.catch(() => {});
+		return () => {
+			alive = false;
+		};
+	}, [task.id, signal]);
+	if (!work) return null;
+	const rows = [
+		...work.prs.map((p) => ({ key: p.id, kind: "PR", href: "#/prs", text: `#${p.number} ${p.title}`, status: p.state === "MERGED" ? "MERGED" : p.checksState ?? p.state })),
+		...work.reviews.map((r) => ({ key: r.id, kind: "diff", href: `#/review/${r.id}`, text: r.path, status: r.status, extra: r.evidence ? `tests ${r.evidence}` : "" })),
+		...work.changesets.map((c) => ({ key: c.id, kind: c.kind === "turn" ? "turn" : "bash", href: `#/changeset/${c.id}`, text: c.title || `${c.files} files`, status: c.status })),
+		...work.testRuns.filter((t) => t.source !== "sandbox").map((t) => ({ key: t.id, kind: "tests", href: `#/tests/${t.id}`, text: t.command, status: t.status, extra: t.summary ? `${t.summary.passed}✓ ${t.summary.failed}✗` : "" })),
+	];
+	return html`<div class="col" style="gap:6px">
+		<span class="small muted">Work on this task</span>
+		${rows.length
+			? html`<div class="col task-work" style="gap:2px">
+					${rows.map((row) => html`<a class="row task-work-row" key=${row.key} href=${row.href}><span class="pill">${row.kind}</span><span class="ellipsis mono tiny" style="flex:1">${row.text}</span>${row.extra ? html`<span class="tiny faint">${row.extra}</span>` : null}<span class=${`pill ${WORK_STATUS[row.status] ?? ""}`}>${String(row.status ?? "").toLowerCase()}</span></a>`)}
+				</div>`
+			: html`<div class="tiny faint">Diffs, changesets, test runs and PRs made while an agent owns this task show up here.</div>`}
+	</div>`;
 }
 
 function TaskKnowledge({ task }) {
@@ -85,12 +117,17 @@ function TaskCard({ task, tasks, onOpen, onDragState }) {
 	>
 		<div class="accent-bar"></div>
 		<div class="task-title">${task.title || "(untitled)"}</div>
+		${task.status === "review" && task.waitingFor
+			? html`<div class="row task-waiting tiny" onClick=${(e) => e.stopPropagation()}><span class="faint ellipsis" title=${task.waitingFor}>Agent says done · ${task.waitingFor}</span><button class="btn sm ok" onClick=${() => patchTask(task.id, { status: "done" })}>✓ Accept</button></div>`
+			: null}
 		${task.description ? html`<div class="tiny muted task-desc">${task.description}</div>` : null}
 		<div class="row wrap tiny" style="margin-top:8px">
 			${task.owner ? html`<${SessionChip} id=${task.owner} static=${true} />` : html`<span class="pill">unassigned</span>`}
 			<span class="spacer"></span>
 			${deps.length ? html`<span class=${`pill ${openDeps ? "" : "ok"}`} title=${`${deps.length} dependenc${deps.length === 1 ? "y" : "ies"}, ${deps.length - openDeps} done`}>⇠ ${deps.length - openDeps}/${deps.length}</span>` : null}
 			${task.notes?.length ? html`<span class="pill" title="notes">✎ ${task.notes.length}</span>` : null}
+			${task.model ? html`<span class="pill" title=${`Agents on this task use ${task.model}`}>◆ ${task.model.split("/").pop()}</span>` : null}
+			${task.worktree ? html`<span class="pill" title=${task.worktree.path}>⑂ worktree</span>` : null}
 			${learned ? html`<span class="pill accent" title=${`${learned} item${learned === 1 ? "" : "s"} recorded on the knowledge graph`}>◎ ${learned}</span>` : null}
 		</div>
 	</div>`;
@@ -288,6 +325,7 @@ function TaskEditor({ task, tasks, onClose }) {
 	const [description, setDescription] = useState(task?.description ?? "");
 	const [owner, setOwner] = useState(task?.owner ?? "");
 	const [status, setStatus] = useState(task?.status ?? "todo");
+	const [model, setModel] = useState(task?.model ?? "");
 	const [deps, setDeps] = useState(() => new Set(task?.deps ?? []));
 	const [note, setNote] = useState("");
 	const [busy, setBusy] = useState(false);
@@ -306,7 +344,7 @@ function TaskEditor({ task, tasks, onClose }) {
 		if (!title.trim()) return;
 		setBusy(true);
 		try {
-			const body = { title: title.trim(), description, owner: owner || null, deps: [...deps].filter((d) => tasks.has(d)) };
+			const body = { title: title.trim(), description, owner: owner || null, deps: [...deps].filter((d) => tasks.has(d)), model: model.trim() || undefined };
 			if (isNew) await api("POST", "/api/tasks", { ...body, owner: owner || undefined, status });
 			else await api("PATCH", `/api/tasks/${encodeURIComponent(task.id)}`, { ...body, status });
 			onClose();
@@ -346,6 +384,11 @@ function TaskEditor({ task, tasks, onClose }) {
 		<label class="field">
 			Description
 			<textarea class="input" value=${description} onInput=${(e) => setDescription(e.target.value)} placeholder="Context, acceptance criteria…"></textarea>
+		</label>
+		<label class="field">
+			Model for agents on this task
+			<input class="input mono" list="task-models" value=${model} onInput=${(e) => setModel(e.target.value)} placeholder=${state.config?.models?.default ? `default: ${state.config.models.default}` : "each agent's own model"} />
+			<datalist id="task-models">${knownModels([...state.sessions.values()]).map((m) => html`<option value=${m.id}>${m.name}</option>`)}</datalist>
 		</label>
 		<div class="row" style="gap:12px;align-items:flex-start">
 			<label class="field" style="flex:1">
@@ -398,7 +441,14 @@ function TaskEditor({ task, tasks, onClose }) {
 					</div>
 				</div>`
 			: null}
+		${live ? html`<${TaskWork} task=${live} />` : null}
 		${live ? html`<${TaskKnowledge} task=${live} />` : null}
+		${live?.worktree
+			? html`<div class="row well small" style="padding:8px 12px;gap:10px">
+					<span class="ellipsis mono tiny" style="flex:1" title=${live.worktree.path}>⑂ ${live.worktree.branch ?? ""} · ${live.worktree.path}</span>
+					<button class="btn sm" title="git worktree remove, then delete the branch if it is merged" onClick=${() => api("POST", `/api/tasks/${encodeURIComponent(live.id)}/worktree/remove`).then((r) => r.branchError && alert(`Worktree removed. Branch kept: ${r.branchError}`)).catch((error) => alert(error.message))}>Remove worktree</button>
+				</div>`
+			: null}
 		<div class="row">
 			${live ? html`<button class="btn bad" onClick=${remove}>Delete</button>` : null}
 			${live ? html`<button class="btn" title="Launch a new pi agent briefed on this task" onClick=${() => setSpawning(true)}>Spawn agent for this task</button>` : null}

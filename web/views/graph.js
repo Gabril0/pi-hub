@@ -384,9 +384,10 @@ function NotesSection({ targetId, label }) {
 	return html`<div class="inspect-section">
 		<h4>Notes</h4>
 		${notes.map(
-			(note) => html`<div class=${`graph-note ${note.by === "human" ? "mine" : ""}`} key=${note.id}>
-				<div class="row wrap note-head"><${Author} by=${note.by} name=${note.byName} />${note.taskId ? html`<${TaskChip} id=${note.taskId} />` : null}</div>
+			(note) => html`<div class=${`graph-note ${note.by === "human" ? "mine" : ""} ${note.stale ? "stale" : ""}`} key=${note.id}>
+				<div class="row wrap note-head"><${Author} by=${note.by} name=${note.byName} />${note.taskId ? html`<${TaskChip} id=${note.taskId} />` : null}${note.stale ? html`<span class="pill warn" title="The file changed after this note was written">may be outdated</span><button class="link-btn tiny" onClick=${() => api("POST", `/api/knowledge/notes/${encodeURIComponent(note.id)}/confirm`)}>still true</button>` : null}</div>
 				<${Markdown} text=${note.text} />
+				${note.diagram ? html`<details class="note-diagram"><summary class="tiny muted">Diagram from the approved change</summary><${MermaidView} source=${note.diagram} /></details>` : null}
 				<div class="row tiny faint">
 					<span>${timeAgo(note.createdAt)} ago</span><span class="spacer"></span>
 					<button class="link-btn" onClick=${() => api("DELETE", `/api/knowledge/notes/${encodeURIComponent(note.id)}`)}>remove</button>

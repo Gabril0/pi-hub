@@ -170,3 +170,33 @@ test("line endings and BOM survive reviewer edits", () => {
 	assert.equal(rebaseChange("a\nb\nc\n", "a\nB\nc\n", "A\nb\nc\n"), "A\nB\nc\n");
 	assert.equal(rebaseChange("a\nb\n", "a\nB\n", "a\nz\n"), undefined);
 });
+
+test("a trusted agent buffers two steps, and a change to the first re-checks both", async () => {
+	const h = harness();
+	h.disk.set("c.txt", "sea\n");
+	h.queue.setLimit(3);
+	await h.stage("a.txt", "one\nTWO\n", "one\ntwo\n");
+	await h.stage("b.txt", "BEE\n", "bee\n");
+	await h.stage("c.txt", "SEA\n", "sea\n");
+	assert.deepEqual(h.log, ["create r1 visible", "create r2 held", "create r3 held"]);
+	h.queue.headChanged("r1", "one\n2\n", "use a digit");
+	await tick(() => h.reconciled.length === 2);
+	assert.deepEqual(h.reconciled.map((r) => r.nextPath), ["b.txt", "c.txt"]);
+	assert.equal(h.queue.size, 3);
+});
+
+test("when a buffered step has to change, the steps built on it are redone", async () => {
+	const h = harness(async () => ({ kind: "revised", note: "follows the digit", content: "B2\n" }));
+	h.disk.set("c.txt", "sea\n");
+	h.queue.setLimit(3);
+	await h.stage("a.txt", "one\nTWO\n", "one\ntwo\n");
+	await h.stage("b.txt", "BEE\n", "bee\n");
+	await h.stage("c.txt", "SEA\n", "sea\n");
+	h.queue.headChanged("r1", "one\n2\n", "use a digit");
+	await tick(() => h.log.some((line) => line.startsWith("cancel r3")));
+	assert.equal(h.queue.read("b.txt"), "B2\n");
+	assert.equal(h.queue.read("c.txt"), undefined);
+	assert.match(h.queue.takeNotes().join(" "), /c\.txt was discarded because it was built on your staged change to b\.txt/);
+	h.queue.setLimit(1);
+	assert.equal(h.queue.depth, 1);
+});

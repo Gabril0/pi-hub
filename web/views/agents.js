@@ -52,19 +52,65 @@ export function ModelPicker({ session }) {
 	const fallback = state.config?.models?.default || "";
 	const choice = session.modelChoice || "";
 	const models = session.models ?? [];
-	const listed = models.some((model) => model.id === choice) || !choice ? models : [{ id: choice, name: choice }, ...models];
+	const listed = models.some((model) => model.id === choice) || !choice || choice === "@own" ? models : [{ id: choice, name: choice }, ...models];
 	const choose = (model) => {
 		api("POST", `/api/sessions/${encodeURIComponent(session.id)}/model`, { model }).catch((error) => toast({ kind: "error", sessionId: session.id, tone: "bad", title: "Could not change the model", body: error.message }));
 	};
-	const waiting = (choice || fallback) && session.model !== (choice || fallback);
+	const wanted = choice === "@own" ? "" : choice || fallback;
+	const waiting = wanted && session.model !== wanted;
 	return html`<label class="row model-picker" style="gap:8px">
 		<span class="small muted">Model</span>
 		<select class="input" aria-label=${`Model for ${sessionName(session)}`} value=${choice} disabled=${!models.length} onChange=${(e) => choose(e.target.value)}>
 			<option value="">${fallback ? `Default for all agents (${fallback})` : `Its own choice (${session.model ?? "unknown"})`}</option>
+			${fallback ? html`<option value="@own">Keep its own (${session.model ?? "unknown"})</option>` : null}
 			${listed.map((model) => html`<option value=${model.id}>${model.id}${model.name && model.name !== model.id.split("/").slice(1).join("/") ? ` · ${model.name}` : ""}</option>`)}
 		</select>
 		${!models.length ? html`<span class="tiny faint">Waiting for the agent to list its models</span>` : waiting ? html`<span class="tiny faint">${session.online ? "switching…" : "applies when it reconnects"}</span>` : null}
 	</label>`;
+}
+
+const TRUST_CHOICES = [
+	{ label: "Review", mode: "review" },
+	{ label: "Auto 15m", mode: "auto", minutes: 15 },
+	{ label: "Auto 1h", mode: "auto", minutes: 60 },
+	{ label: "Always auto", mode: "auto", minutes: 0 },
+];
+
+function minutesLeft(until) {
+	return Math.max(1, Math.round((until - Date.now()) / 60_000));
+}
+
+export function TrustControl({ session }) {
+	const auto = session.trust === "auto";
+	const current = !auto ? "review" : session.trustUntil ? "timed" : "always";
+	const choose = (choice) => api("POST", `/api/sessions/${encodeURIComponent(session.id)}/trust`, { mode: choice.mode, minutes: choice.minutes }).catch((error) => toast({ kind: "error", tone: "bad", title: "Could not change trust", body: error.message }));
+	return html`<div class="row trust-control" style="gap:8px">
+		<span class="small muted">Approval</span>
+		<div class="segmented">
+			${TRUST_CHOICES.map((choice) => {
+				const on = choice.mode === "review" ? current === "review" : choice.minutes ? current === "timed" && session.trustMinutes === choice.minutes : current === "always";
+				return html`<button class=${on ? "on" : ""} title=${choice.mode === "auto" ? "Changes are approved without a review" : "Every change waits for you"} onClick=${() => choose(choice)}>${choice.label}</button>`;
+			})}
+		</div>
+		${current === "timed" ? html`<span class="pill warn">auto for ${minutesLeft(session.trustUntil)} more min</span>` : null}
+	</div>`;
+}
+
+export function AgentFlags({ session }) {
+	const flags = session.flags ?? {};
+	return html`${flags.stuck ? html`<span class="pill bad" title="The same tool failed the same way three times">↻ stuck</span>` : null}
+		${flags.stalled && session.status === "working" ? html`<span class="pill warn" title="No activity for a while">… quiet</span>` : null}
+		${flags.budget ? html`<span class="pill bad" title="This run passed the cost limit">$ over budget</span>` : null}
+		${session.online && session.bufferDepth === 3 ? html`<span class="pill ok" title="You approve almost everything from this agent, so it works two diffs ahead">2 ahead</span>` : null}
+		${session.online && session.bufferDepth === 1 && session.reviewMode !== "checkpoint" ? html`<span class="pill" title="You deny this agent often, so it waits for each review instead of working ahead">no buffer</span>` : null}`;
+}
+
+function UsageByModel({ session }) {
+	const entries = Object.entries(session.usageByModel ?? {}).sort((a, b) => b[1].cost - a[1].cost);
+	if (!entries.length) return null;
+	return html`<div class="usage-models">
+		${entries.map(([model, usage]) => html`<div class="row tiny"><span class="mono ellipsis" style="flex:1">${model}</span><span class="faint">${compact(usage.input + usage.output)} tokens</span><span>${money(usage.cost)}</span></div>`)}
+	</div>`;
 }
 
 function contextPercent(session) {
@@ -130,8 +176,9 @@ function AgentCard({ session }) {
 			${session.repo ? html`<span>⌂ ${session.repo}${session.branch ? html` <span class="faint">@${session.branch}</span>` : null}</span>` : null}
 			${session.model ? html`<span class="ellipsis" style="max-width:180px">◆ ${session.model.split("/").pop()}</span>` : null}
 			${session.tmuxPane ? html`<span title="tmux pane">▣ pane ${session.tmuxPane}</span>` : null}
-			${session.trust === "auto" ? html`<span class="pill warn">auto-approve</span>` : null}
+			${session.trust === "auto" ? html`<span class="pill warn">auto-approve${session.trustUntil ? ` · ${minutesLeft(session.trustUntil)}m` : ""}</span>` : null}
 			${session.reviewMode === "checkpoint" ? html`<span class="pill accent" title="Each turn is reviewed as one changeset">checkpoint</span>` : null}
+			<${AgentFlags} session=${session} />
 		</div>
 		${reviews.length || questions.length
 			? html`<div class="row wrap agent-pills">
@@ -348,8 +395,9 @@ function Controls({ session }) {
 			<${ReviewModeToggle} session=${session} />
 			<${ModelPicker} session=${session} />
 		</div>
+		<${UsageByModel} session=${session} />
 		<div class="row wrap" style="gap:16px">
-			<${Switch} on=${session.trust === "auto"} label="Auto-approve this agent's changes" onChange=${(on) => api("POST", `/api/sessions/${id}/trust`, { mode: on ? "auto" : "review" })} />
+			<${TrustControl} session=${session} />
 			<span class="spacer"></span>
 			${renaming
 				? html`<div class="row">
@@ -496,7 +544,7 @@ export function SpawnDialog({ onClose, task }) {
 		</label>
 		<div class="row" style="gap:12px;align-items:flex-start">
 			<label class="field" style="flex:1">Window name (optional)<input class="input" value=${name} onInput=${(e) => setName(e.target.value)} placeholder=${task?.title || "e.g. listener-fix"} /></label>
-			<label class="field" style="flex:1.3">Model<input class="input mono" value=${model} onInput=${(e) => setModel(e.target.value)} placeholder="anthropic/claude-opus-5-5 (optional)" /></label>
+			<label class="field" style="flex:1.3">Model<input class="input mono" list="spawn-models" value=${model} onInput=${(e) => setModel(e.target.value)} placeholder=${task?.model || state.config?.models?.default || "the agent's default"} /><datalist id="spawn-models">${knownModels([...state.sessions.values()]).map((m) => html`<option value=${m.id}>${m.name}</option>`)}</datalist></label>
 		</div>
 		<label class="field">First prompt (optional)<textarea class="input" rows="4" value=${prompt} onInput=${(e) => setPrompt(e.target.value)} placeholder=${task ? "Leave empty to have the hub brief the agent from the task." : "What should this agent do?"}></textarea></label>
 		<div class="well spawn-options">

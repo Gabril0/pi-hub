@@ -15,6 +15,7 @@ export const DEFAULT_CONFIG = {
 	notifications: {
 		enabled: true,
 		sound: true,
+		digest: false,
 		kinds: {
 			review: true,
 			question: true,
@@ -32,7 +33,13 @@ export const DEFAULT_CONFIG = {
 		contextLines: 3,
 		explainDiagrams: true,
 		lookahead: true,
+		adaptiveBuffer: true,
+		testEvidence: true,
+		testTimeoutSeconds: 300,
+		earnedTrust: { enabled: false, maxLines: 20, minDecisions: 8, minRate: 0.9 },
 	},
+	budget: { perRun: 0, stop: false },
+	stallMinutes: 10,
 	summaries: {
 		onAgentEnd: true,
 		minTurns: 3,

@@ -2,7 +2,8 @@ import { canonicalPath } from "../hub/paths.mjs";
 
 export interface KnowledgeBrief {
 	text: string;
-	notes: Array<{ where: string; text: string; by?: string; fromUser?: boolean }>;
+	notes: Array<{ id?: string; where: string; text: string; by?: string; fromUser?: boolean; stale?: boolean }>;
+	contracts?: string[];
 }
 
 export type BriefRequest = (url: string, signal: AbortSignal) => Promise<Partial<KnowledgeBrief>>;
@@ -10,6 +11,7 @@ export type BriefRequest = (url: string, signal: AbortSignal) => Promise<Partial
 export interface BriefOptions {
 	timeoutMs?: number;
 	retryDelayMs?: number;
+	session?: string;
 }
 
 async function attempt(request: BriefRequest, url: string, timeoutMs: number): Promise<Partial<KnowledgeBrief>> {
@@ -28,14 +30,14 @@ async function attempt(request: BriefRequest, url: string, timeoutMs: number): P
 	}
 }
 
-export async function loadKnowledgeBrief(request: BriefRequest, path: string, report: (text: string) => void, { timeoutMs = 5000, retryDelayMs = 200 }: BriefOptions = {}): Promise<KnowledgeBrief> {
-	const url = `/api/knowledge/brief?path=${encodeURIComponent(canonicalPath(path))}`;
+export async function loadKnowledgeBrief(request: BriefRequest, path: string, report: (text: string) => void, { timeoutMs = 5000, retryDelayMs = 200, session }: BriefOptions = {}): Promise<KnowledgeBrief> {
+	const url = `/api/knowledge/brief?path=${encodeURIComponent(canonicalPath(path))}${session ? `&session=${encodeURIComponent(session)}` : ""}`;
 	try {
 		const brief = await attempt(request, url, timeoutMs).catch(async () => {
 			await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
 			return attempt(request, url, timeoutMs);
 		});
-		return { text: brief.text ?? "", notes: brief.notes ?? [] };
+		return { text: brief.text ?? "", notes: brief.notes ?? [], contracts: brief.contracts ?? [] };
 	} catch (error: any) {
 		report(`knowledge brief failed: ${error.message}`);
 		return { text: "", notes: [] };

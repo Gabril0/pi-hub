@@ -13,8 +13,12 @@ const KINDS = {
 	message: { icon: "✉", label: "Message", color: "var(--accent-hi)" },
 	pr: { icon: "⑂", label: "PR", color: "var(--accent-hi)" },
 	done: { icon: "✓", label: "Done", color: "var(--ok)" },
+	stuck: { icon: "↻", label: "Stuck", color: "var(--bad)" },
+	stalled: { icon: "…", label: "Quiet", color: "var(--warn)" },
+	budget: { icon: "$", label: "Budget", color: "var(--bad)" },
+	cleanup: { icon: "⌫", label: "Cleanup", color: "var(--accent-hi)" },
 };
-const PRIORITY = { review: 0, changeset: 0, question: 0, conflict: 1, error: 1, test_fail: 2, message: 2, pr: 3, done: 4 };
+const PRIORITY = { review: 0, changeset: 0, question: 0, conflict: 1, stuck: 1, budget: 1, stalled: 1, error: 1, test_fail: 2, message: 2, pr: 3, cleanup: 3, done: 4 };
 
 function QuestionAnswer({ item }) {
 	const [text, setText] = useState("");
@@ -72,7 +76,7 @@ function InboxItem({ item }) {
 		e.stopPropagation();
 		api("POST", `/api/inbox/${item.id}/resolve`, {});
 	};
-	const actionable = ["review", "changeset", "conflict", "test_fail", "error", "done", "pr"].includes(item.kind) && item.path && item.path !== "#/inbox";
+	const actionable = ["review", "changeset", "conflict", "test_fail", "error", "done", "pr", "stuck", "stalled", "budget", "cleanup"].includes(item.kind) && item.path && item.path !== "#/inbox";
 	const body = item.body && item.body.trim() !== item.title?.trim() && changeset?.kind !== "bash" ? item.body : "";
 	return html`<div class=${`card inbox-item ${item.resolved ? "resolved" : ""}`} style=${`--c:${colorOf(session)}`}>
 		<div class="accent-bar"></div>
@@ -109,6 +113,8 @@ export function InboxView() {
 	const [filter, setFilter] = useState(null);
 	const all = sorted(state.inbox).filter((i) => !filter || i.sessionId === filter);
 	const open = all.filter((i) => !i.resolved).sort((a, b) => (PRIORITY[a.kind] ?? 9) - (PRIORITY[b.kind] ?? 9) || b.createdAt - a.createdAt);
+	const now = open.filter((i) => i.priority !== "fyi");
+	const later = open.filter((i) => i.priority === "fyi");
 	const resolved = all.filter((i) => i.resolved).slice(0, 60);
 	const sessionIds = [...new Set(sorted(state.inbox).filter((i) => !i.resolved).map((i) => i.sessionId).filter(Boolean))];
 
@@ -116,7 +122,7 @@ export function InboxView() {
 		<div class="page-head">
 			<div>
 				<h1 class="page-title">Inbox</h1>
-				<div class="page-sub">${open.length ? `${open.length} thing${open.length > 1 ? "s" : ""} need you` : "All clear"}</div>
+				<div class="page-sub">${now.length ? `${now.length} thing${now.length > 1 ? "s" : ""} need you${later.length ? `, ${later.length} for your information` : ""}` : later.length ? `Nothing blocks on you · ${later.length} for your information` : "All clear"}</div>
 			</div>
 			<div class="spacer"></div>
 			<div class="row wrap">
@@ -126,7 +132,9 @@ export function InboxView() {
 			<button class=${`btn sm ${showResolved ? "pressed" : ""}`} onClick=${() => setShowResolved(!showResolved)}>History</button>
 		</div>
 		<div class="col" style="gap:14px">
-			${open.length ? open.map((item) => html`<${InboxItem} key=${item.id} item=${item} />`) : html`<${Empty} icon="✦" title="Nothing needs you right now">Reviews, questions, failing tests and finished runs land here.<//>`}
+			${now.length ? html`<h3 class="section-title">Needs you</h3>${now.map((item) => html`<${InboxItem} key=${item.id} item=${item} />`)}` : null}
+			${later.length ? html`<h3 class="section-title">For your information</h3>${later.map((item) => html`<${InboxItem} key=${item.id} item=${item} />`)}` : null}
+			${!open.length ? html`<${Empty} icon="✦" title="Nothing needs you right now">Reviews, questions, stuck agents and anything else that blocks on you lands here first. Finished runs and PR news go below it.<//>` : null}
 		</div>
 		${showResolved && resolved.length
 			? html`<h3 style="margin:28px 0 12px" class="muted">History</h3>

@@ -288,7 +288,8 @@ test("tasks carry what agents learned onto the graph, and the user's content sta
 			learned: [{ target: "src/events.rs", text: "order_created publishes orders.created" }, { target: "missing/file.rs", text: "x" }],
 			links: [{ from: "src/routes.rs", to: "src/events.rs", label: "emits an event after create" }],
 		});
-		assert.equal(done.task.status, "done");
+		assert.equal(done.task.status, "review");
+		assert.match(done.task.waitingFor, /no test run/);
 		assert.equal(done.knowledge.added, 2);
 		assert.equal(done.knowledge.recorded, 3);
 		assert.match(done.knowledge.errors[0], /missing\/file.rs/);

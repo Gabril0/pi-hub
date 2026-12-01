@@ -164,6 +164,8 @@ export function buildModel({ repos = [], notes = [], links = [] } = {}) {
 		addEdge(model, { from: link.from, to: link.to, kind: human ? "drawn" : "link", detail: link.label, confidence: "stated", linkId: link.id, by: human ? undefined : link.byName, author, evidence: evidence(author.name, 0, link.label) });
 	}
 	for (const note of notes) {
+		const loose = !model.nodes.has(note.target) && note.target.match(/^file:([^:]+):(.+)$/);
+		if (loose && model.repos.has(loose[1])) addNode(model, { id: note.target, kind: "file", label: posix.basename(loose[2]), parent: ensureDir(model, loose[1], posix.dirname(loose[2])), repo: loose[1], path: loose[2], language: "text", files: 1, lines: 0, languages: {} });
 		const list = model.notes.get(note.target) ?? [];
 		list.push(note);
 		model.notes.set(note.target, list);
@@ -498,7 +500,7 @@ export function describeNode(model, id) {
 	const notes = [...model.notes.entries()].filter(([target]) => target === id || chainOf(model, target).includes(id)).flatMap(([target, list]) => list.map((note) => ({ ...note, target })));
 	if (notes.length) {
 		lines.push("Notes:");
-		for (const note of notes.sort((a, b) => b.createdAt - a.createdAt).slice(0, 10)) lines.push(`- [${model.nodes.get(note.target)?.label ?? note.target}] ${note.text} (${authorLabel(note)})`);
+		for (const note of notes.sort((a, b) => b.createdAt - a.createdAt).slice(0, 10)) lines.push(`- [${model.nodes.get(note.target)?.label ?? note.target}] ${note.text} (${authorLabel(note)}${note.stale ? ", may be outdated: the file changed since" : ""})`);
 	}
 	return lines.join("\n");
 }
