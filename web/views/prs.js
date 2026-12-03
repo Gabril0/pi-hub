@@ -7,8 +7,8 @@ const FILTER_KEY = "pi-hub-pr-filters";
 const CHECK_ICON = { passed: "✓", failed: "✗", pending: "◌", none: "–" };
 const CHECK_RANK = { failed: 0, pending: 1, passed: 2 };
 const CI_BADGE = { passed: ["ok", "passing"], failed: ["bad", "failing"], pending: ["warn", "running"], none: ["", "no checks"] };
-const REVIEW_BADGE = { APPROVED: ["ok", "✓ approved"], CHANGES_REQUESTED: ["bad", "✗ changes requested"], REVIEW_REQUIRED: ["warn", "◌ needs review"], NONE: ["", "no review yet"] };
-const MERGE_BADGE = { MERGEABLE: ["ok", "✓ no conflicts"], CONFLICTING: ["bad", "✗ conflicts"], UNKNOWN: ["", "checking…"] };
+const REVIEW_BADGE = { APPROVED: ["ok", "approved"], CHANGES_REQUESTED: ["bad", "changes requested"], REVIEW_REQUIRED: ["warn", "needs review"], NONE: ["", "no review yet"] };
+const MERGE_BADGE = { MERGEABLE: ["ok", "no conflicts"], CONFLICTING: ["bad", "conflicts"], UNKNOWN: ["", "checking…"] };
 
 function loadFilters() {
 	try {
@@ -84,7 +84,7 @@ function PrCard({ pr, staleDays, task }) {
 		</div>
 		<div class="row wrap" style="gap:6px">
 			<${Badge} name="CI" tone=${ciTone} disabled=${!checks.length} title=${checks.length ? "Show checks" : "No checks reported"} onClick=${() => setOpen(!open)}>
-				${CHECK_ICON[pr.checksState] ?? "·"} ${ciText}${checks.length ? ` ${passed}/${checks.length}` : ""} ${checks.length ? html`<${Chevron} open=${open} />` : null}
+				${ciText}${checks.length ? ` ${passed}/${checks.length}` : ""} ${checks.length ? html`<${Chevron} open=${open} />` : null}
 			<//>
 			<${Badge} name="Review" tone=${reviewTone}>${reviewText}<//>
 			${status === "merged" || status === "closed" ? null : html`<${Badge} name="Merge" tone=${mergeTone}>${mergeText}<//>`}

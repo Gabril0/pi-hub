@@ -1,0 +1,470 @@
+:root {
+	--bg: #1d2129;
+	--bg-raised: #1d2129;
+	--panel: #1d2129;
+	--panel-hi: #222731;
+	--panel-lo: #181b22;
+	--field: #181b22;
+	--border: rgba(255, 255, 255, 0.045);
+	--border-hi: rgba(255, 255, 255, 0.07);
+	--merged: #b28cff;
+	--sc-hi: rgba(255, 255, 255, 0.035);
+	--sc-lo: rgba(0, 0, 0, 0.42);
+	--sc-raised: -2.4px -2.4px 9px var(--sc-hi), 2.8px 2.8px 10px var(--sc-lo);
+	--sc-raised-sm: -1.4px -1.4px 5.6px var(--sc-hi), 1.6px 1.6px 6px var(--sc-lo);
+	--sc-floating: -3.2px -3.2px 12px var(--sc-hi), 5.2px 6.4px 18px var(--sc-lo);
+	--sc-pressed: inset 2px 2px 6px var(--sc-lo), inset -1.6px -1.6px 5.2px var(--sc-hi);
+	--sc-pressed-xs: inset 1px 1px 3px var(--sc-lo), inset -1px -1px 2px var(--sc-hi);
+	--shadow-panel: var(--sc-raised);
+	--shadow-pop: var(--sc-floating);
+	--raised-sm: var(--sc-raised-sm);
+	--inset-sm: var(--sc-pressed-xs);
+}
+
+.review-page,
+.diff-card,
+.code-block,
+.graph-page,
+.tests-triple,
+.mermaid-view {
+	--border: #2c323d;
+	--border-hi: #3a414e;
+}
+
+.topbar {
+	position: relative;
+	z-index: 2;
+	background: var(--bg);
+	border-bottom: none;
+	box-shadow: 0 5px 14px -9px var(--sc-lo);
+}
+.rail {
+	background: var(--bg);
+	border-right: none;
+	box-shadow: 5px 0 14px -11px var(--sc-lo);
+}
+.orb {
+	background: linear-gradient(145deg, #5f9cff, var(--accent-deep));
+	box-shadow:
+		1.6px 1.6px 6px var(--sc-lo),
+		0 0 calc(var(--activity, 0) * 16px) color-mix(in srgb, var(--accent-hi) calc(var(--activity, 0) * 60%), transparent);
+}
+.clock-pod {
+	background: var(--panel-lo);
+	box-shadow: var(--sc-pressed);
+}
+.clock-time {
+	color: var(--vfd);
+	text-shadow: 0 0 8px rgba(92, 200, 255, 0.35);
+}
+.link-led {
+	background: var(--panel);
+	box-shadow: var(--sc-raised-sm);
+}
+.led {
+	box-shadow: 0 0 6px color-mix(in srgb, var(--led) 55%, transparent);
+}
+
+.btn,
+.chip,
+.nav-item,
+.list-row,
+.legend-chip,
+.send-btn,
+.connection,
+.graph-result,
+.pill-btn,
+.explain-toggle,
+.segmented button,
+.gap-btns button,
+.block-toggle,
+.changes-head,
+.test-group-head {
+	background-image: radial-gradient(90px circle at var(--lx, 50%) var(--ly, 50%), rgb(255 255 255 / calc(var(--h) * 0.035 + var(--p) * 0.05)), transparent 72%) !important;
+}
+
+.rail::before,
+.rail::after {
+	background: var(--panel-lo);
+	box-shadow: var(--sc-pressed);
+}
+.rail::after {
+	background: color-mix(in srgb, var(--panel-lo) 70%, var(--panel));
+}
+.nav-item:hover {
+	background: transparent;
+}
+.nav-item.active {
+	color: var(--ink);
+	background: var(--panel-lo);
+	box-shadow: var(--sc-pressed);
+}
+.nav-badge {
+	color: #ffd9da;
+	background: radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--bad) 46%, var(--panel-lo)) 0%, color-mix(in srgb, var(--bad) 22%, var(--panel-lo)) 100%);
+	box-shadow:
+		0 0 10px color-mix(in srgb, var(--bad) 30%, transparent),
+		inset 0 0 6px color-mix(in srgb, var(--bad) 35%, transparent);
+}
+.nav-badge.calm {
+	color: var(--ink-soft);
+	background: var(--panel-hi);
+	box-shadow: var(--sc-raised-sm);
+}
+
+.card {
+	background-color: var(--panel);
+	box-shadow: var(--sc-raised);
+}
+.well {
+	background-color: var(--panel-lo);
+	box-shadow: var(--sc-pressed);
+}
+.inbox-item,
+.agent-card,
+.pr-card,
+.task-card,
+.task-card:hover {
+	box-shadow:
+		calc(-2.4px - var(--h) * 1px) calc(-2.4px - var(--h) * 1px) calc(9px + var(--h) * 4px) var(--sc-hi),
+		calc(2.8px + var(--h) * 2.2px) calc(2.8px + var(--h) * 3.4px) calc(10px + var(--h) * 9px) var(--sc-lo);
+}
+.accent-bar {
+	top: 14px;
+	bottom: 14px;
+	left: 7px;
+	width: calc(3px + var(--hi, 0) * 1px);
+	border-radius: 3px;
+	box-shadow: 0 0 8px color-mix(in srgb, var(--c) 45%, transparent);
+}
+.modal {
+	background-color: var(--panel-hi);
+	box-shadow: var(--sc-floating);
+}
+.toast {
+	background-color: var(--panel-hi);
+	box-shadow: var(--sc-floating);
+}
+
+.btn {
+	color: var(--ink);
+	background-color: var(--panel);
+	box-shadow:
+		-1.4px -1.4px 5.6px rgb(255 255 255 / calc(0.035 * (1 - var(--p)))),
+		1.6px 1.6px 6px rgb(0 0 0 / calc(0.42 * (1 - var(--p)))),
+		inset 2px 2px 6px rgb(0 0 0 / calc(0.42 * var(--p))),
+		inset -1.6px -1.6px 5px rgb(255 255 255 / calc(0.035 * var(--p)));
+}
+.btn:hover:not(:disabled) {
+	color: #fff;
+	background-color: var(--panel);
+}
+.btn:active:not(:disabled),
+.btn.pressed {
+	background-color: var(--panel-lo);
+	box-shadow: var(--sc-pressed);
+}
+.btn:disabled {
+	box-shadow: none;
+}
+.btn.primary {
+	color: #fff;
+	background-color: var(--accent-deep);
+	background-image: radial-gradient(90px circle at var(--lx, 50%) var(--ly, 50%), rgb(255 255 255 / calc(var(--h) * 0.05 + var(--p) * 0.06)), transparent 72%), linear-gradient(145deg, #5f9cff, var(--accent-deep)) !important;
+	box-shadow:
+		1.6px 1.6px 6px var(--sc-lo),
+		0 4px 14px -6px rgba(59, 130, 246, 0.45),
+		inset 2px 2px 6px rgb(0 0 0 / calc(0.3 * var(--p)));
+}
+.btn.primary:hover:not(:disabled) {
+	background-image: radial-gradient(90px circle at var(--lx, 50%) var(--ly, 50%), rgb(255 255 255 / calc(var(--h) * 0.05 + var(--p) * 0.06)), transparent 72%), linear-gradient(145deg, #6ca5ff, #2f73ee) !important;
+}
+.btn.primary:active:not(:disabled) {
+	background-image: linear-gradient(145deg, var(--accent-deep), #4f8ef5) !important;
+	box-shadow: inset 2px 2px 6px rgba(0, 0, 0, 0.3);
+}
+.btn.ok {
+	color: #fff;
+	background-color: #23863a;
+	background-image: radial-gradient(90px circle at var(--lx, 50%) var(--ly, 50%), rgb(255 255 255 / calc(var(--h) * 0.05 + var(--p) * 0.06)), transparent 72%), linear-gradient(145deg, #45c25a, #23863a) !important;
+	box-shadow:
+		1.6px 1.6px 6px var(--sc-lo),
+		0 4px 14px -6px rgba(63, 185, 80, 0.4),
+		inset 2px 2px 6px rgb(0 0 0 / calc(0.3 * var(--p)));
+}
+.btn.ok:hover:not(:disabled) {
+	background-image: radial-gradient(90px circle at var(--lx, 50%) var(--ly, 50%), rgb(255 255 255 / calc(var(--h) * 0.05 + var(--p) * 0.06)), transparent 72%), linear-gradient(145deg, #4fcd63, #278f40) !important;
+}
+.btn.ok:active:not(:disabled) {
+	background-image: linear-gradient(145deg, #23863a, #3cb050) !important;
+	box-shadow: inset 2px 2px 6px rgba(0, 0, 0, 0.3);
+}
+.btn.bad {
+	color: var(--bad-ink);
+	background-color: var(--panel);
+}
+.btn.bad:hover:not(:disabled) {
+	color: #ffb4b7;
+	background-color: color-mix(in srgb, var(--bad) 7%, var(--panel));
+}
+.btn.ghost {
+	background-color: transparent;
+	box-shadow: none;
+}
+.btn.ghost:hover:not(:disabled) {
+	background-color: transparent;
+	box-shadow: var(--sc-raised-sm);
+}
+.btn .k {
+	background: var(--panel-lo);
+	box-shadow: var(--sc-pressed-xs);
+}
+
+.segmented {
+	background: var(--panel-lo);
+	box-shadow: var(--sc-pressed);
+}
+.segmented button.on {
+	background: var(--panel-hi);
+	box-shadow: var(--sc-raised-sm);
+}
+.segmented::before,
+.segmented.flat::before {
+	background: var(--panel-hi);
+	box-shadow: var(--sc-raised-sm);
+}
+
+.input,
+textarea.input,
+select.input {
+	background-color: var(--field);
+	box-shadow: var(--sc-pressed);
+}
+.input:focus {
+	box-shadow:
+		var(--sc-pressed),
+		0 0 0 2px rgba(59, 130, 246, 0.5);
+}
+
+.switch,
+.switch.on {
+	background: color-mix(in srgb, var(--accent) calc(var(--on, 0) * 38%), var(--panel-lo));
+	box-shadow: var(--sc-pressed-xs);
+}
+.switch::after,
+.switch.on::after {
+	background: color-mix(in srgb, var(--accent) calc(var(--on, 0) * 100%), #3a404c);
+	box-shadow:
+		1px 1px 3px var(--sc-lo),
+		0 0 calc(var(--on, 0) * 8px) rgba(59, 130, 246, 0.4);
+}
+
+.chip {
+	background-color: var(--panel);
+	box-shadow: var(--sc-raised-sm);
+}
+.chip:hover {
+	background-color: var(--panel);
+}
+.chip.on {
+	background-color: color-mix(in srgb, var(--c) 8%, var(--panel-lo));
+	box-shadow: var(--sc-pressed-xs);
+}
+.mono-badge,
+.dot {
+	box-shadow: 0 0 6px color-mix(in srgb, var(--c) 55%, transparent);
+}
+.mono-badge.dim,
+.dot.dim {
+	box-shadow: none;
+}
+
+.status {
+	background: var(--panel);
+	box-shadow: var(--sc-raised-sm);
+}
+.status::before {
+	box-shadow: 0 0 6px color-mix(in srgb, var(--led) 55%, transparent);
+}
+.pill {
+	background: var(--panel);
+	box-shadow: var(--sc-raised-sm);
+}
+.pill.ok,
+.pill.bad,
+.pill.warn,
+.pill.accent {
+	box-shadow: var(--sc-raised-sm);
+}
+.pill.ok {
+	background: color-mix(in srgb, var(--ok) 7%, var(--panel));
+}
+.pill.bad {
+	background: color-mix(in srgb, var(--bad) 7%, var(--panel));
+}
+.pill.warn {
+	background: color-mix(in srgb, var(--warn) 7%, var(--panel));
+}
+.pill.accent {
+	background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+}
+.pill.risk-high {
+	box-shadow: var(--sc-raised-sm);
+}
+
+.stat {
+	background-color: var(--panel-lo);
+	box-shadow: var(--sc-pressed);
+}
+.list-row:hover {
+	background-color: transparent;
+}
+.list-row.active {
+	color: var(--ink);
+	background-color: var(--panel-lo);
+	box-shadow: var(--sc-pressed);
+}
+.inbox-icon {
+	background: var(--panel-lo);
+	box-shadow: var(--sc-pressed-xs);
+}
+.kanban-col {
+	background-color: var(--panel-lo);
+	box-shadow: var(--sc-pressed);
+}
+.kanban-col.drop {
+	box-shadow:
+		var(--sc-pressed),
+		inset 0 0 0 1.5px rgba(59, 130, 246, 0.5);
+}
+.code-block {
+	background: var(--field);
+	box-shadow: var(--sc-pressed-xs);
+}
+.waiting-chip {
+	background: var(--panel);
+	box-shadow: var(--sc-raised-sm);
+}
+.waiting-dot {
+	box-shadow: 0 0 6px color-mix(in srgb, var(--warn) 55%, transparent);
+}
+.evidence-bar {
+	background: var(--panel-lo);
+}
+kbd {
+	background: var(--panel-lo);
+	box-shadow: var(--sc-pressed-xs);
+}
+
+.pr-stripe {
+	inset: 14px auto 14px 7px;
+	width: 3px;
+	border-radius: 3px;
+	box-shadow: 0 0 8px color-mix(in srgb, var(--st) 45%, transparent);
+}
+.pr-card.st-merged {
+	--st: var(--merged);
+}
+.pr-status {
+	color: var(--ok-hi);
+	background: var(--panel);
+	box-shadow: var(--sc-raised-sm);
+	text-shadow: 0 0 6px color-mix(in srgb, currentColor 45%, transparent);
+}
+.pr-status.st-draft {
+	color: var(--ink-faint);
+	background: var(--panel);
+}
+.pr-status.st-merged {
+	color: var(--merged);
+	background: var(--panel);
+}
+.pr-status.st-closed {
+	color: var(--bad-ink);
+	background: var(--panel);
+}
+.pr-badge {
+	align-items: center;
+	gap: 2px;
+	padding: 3px;
+	border-radius: 999px;
+	background: var(--panel);
+	box-shadow: var(--sc-raised-sm);
+}
+.pr-badge-k {
+	padding: 1px 8px;
+	font-size: 10px;
+	line-height: 16px;
+	color: var(--ink-faint);
+	border-radius: 999px;
+	background: var(--panel-lo);
+	box-shadow: var(--sc-pressed-xs);
+}
+.pr-badge-v {
+	gap: 6px;
+	padding: 0 9px 0 6px;
+	line-height: 18px;
+	background: none;
+}
+.pr-badge-v::before {
+	content: "";
+	width: 7px;
+	height: 7px;
+	flex: none;
+	border-radius: 50%;
+	background: var(--t);
+	box-shadow: 0 0 6px color-mix(in srgb, var(--t) 55%, transparent);
+}
+button.pr-badge:not(:disabled):hover .pr-badge-v {
+	background: none;
+	color: color-mix(in srgb, var(--t) 80%, #fff);
+}
+.pr-reason {
+	border-radius: 999px;
+	background: var(--panel);
+	box-shadow: var(--sc-raised-sm);
+}
+.pr-reason.tone-bad,
+.pr-reason.tone-warn,
+.pr-reason.tone-ok {
+	background: var(--panel);
+}
+.pr-age,
+.pr-age.age-aging,
+.pr-age.age-stale {
+	background: var(--panel-lo);
+	box-shadow: var(--sc-pressed);
+}
+.pr-age-n {
+	text-shadow: 0 0 10px color-mix(in srgb, currentColor 35%, transparent);
+}
+.pr-quick-tile {
+	background: var(--panel);
+	box-shadow: var(--sc-raised-sm);
+}
+.pr-quick-tile:hover {
+	transform: none;
+	box-shadow: var(--sc-raised);
+}
+.pr-quick-tile.on {
+	background: var(--panel-lo);
+	box-shadow: var(--sc-pressed);
+}
+.pr-quick-n {
+	text-shadow: 0 0 10px color-mix(in srgb, var(--t) 30%, transparent);
+}
+.pr-group-n {
+	background: var(--panel-lo);
+	box-shadow: var(--sc-pressed-xs);
+}
+.gh-label {
+	background: color-mix(in srgb, var(--l) 12%, var(--panel));
+	box-shadow: var(--sc-raised-sm);
+}
+.branch {
+	background: var(--panel-lo);
+	box-shadow: var(--sc-pressed-xs);
+}
+.pr-task-group {
+	border-top: none;
+}

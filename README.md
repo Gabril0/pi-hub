@@ -223,6 +223,8 @@ test/        node:test suites and the scripted model fixture
 scripts/     demo hub and CLI smoke test
 ```
 
+The dashboard look is "Soft Console", a soft dark neumorphic skin: one dark surface that controls are molded from, raised when you can press them and pressed in while they hold a value, with color reserved for status lights. Its tokens and component styles live in `web/soft.css`, loaded after the base styles. Diffs, test output and the graph stay flat so they read cleanly.
+
 ## License
 
 [MIT](LICENSE)
