@@ -45,6 +45,7 @@ export const DEFAULT_CONFIG = {
 		minTurns: 3,
 	},
 	prPollSeconds: 90,
+	prStaleDays: 7,
 	piCommand: "pi",
 	models: { default: "" },
 	openBrowserOnReview: true,

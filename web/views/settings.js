@@ -22,6 +22,7 @@ function withDefaults(config) {
 	base.review.autoApprove = (base.review.autoApprove ?? []).map((rule) => ({ glob: "", tool: "", session: "", ...rule }));
 	base.summaries = { onAgentEnd: true, minTurns: 3, ...(base.summaries ?? {}) };
 	base.prPollSeconds ??= 90;
+	base.prStaleDays ??= 7;
 	base.openBrowserOnReview ??= true;
 	base.piCommand ??= "pi";
 	base.models = { default: "", ...(base.models ?? {}) };
@@ -174,6 +175,7 @@ export function SettingsView() {
 			payload.review.contextLines = Number(payload.review.contextLines) || 0;
 			payload.summaries.minTurns = Number(payload.summaries.minTurns) || 0;
 			payload.prPollSeconds = Math.max(15, Number(payload.prPollSeconds) || 90);
+			payload.prStaleDays = Math.max(1, Number(payload.prStaleDays) || 7);
 			payload.piCommand = payload.piCommand?.trim() || "pi";
 			payload.budget.perRun = Math.max(0, Number(payload.budget.perRun) || 0);
 			payload.stallMinutes = Math.max(1, Number(payload.stallMinutes) || 10);
@@ -283,6 +285,7 @@ export function SettingsView() {
 
 			<${Section} title="Integrations" sub="GitHub polling and agent spawning">
 				<${NumberField} label="Pull request poll interval" value=${draft.prPollSeconds} min=${15} suffix="seconds" onChange=${(v) => update((d) => (d.prPollSeconds = v))} />
+				<${NumberField} label="Flag a pull request as stale after" value=${draft.prStaleDays} min=${1} suffix="days open" onChange=${(v) => update((d) => (d.prStaleDays = v))} />
 				<label class="row small" style="gap:10px">
 					<span style="flex:1">pi command used to spawn agents</span>
 					<input class="input mono" style="width:200px" value=${draft.piCommand} placeholder="pi" onInput=${(e) => update((d) => (d.piCommand = e.target.value))} />

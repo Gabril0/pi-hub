@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { hasCommand } from "./notify.mjs";
 
-const FIELDS = "number,title,url,state,isDraft,reviewDecision,mergeable,headRefName,baseRefName,statusCheckRollup,mergedAt,updatedAt";
+const FIELDS = "number,title,url,state,isDraft,reviewDecision,mergeable,headRefName,baseRefName,statusCheckRollup,mergedAt,updatedAt,createdAt,closedAt,additions,deletions,changedFiles,author,labels";
 
 function gh(args, cwd) {
 	return new Promise((resolve) => {
@@ -71,6 +71,13 @@ export function toPr(pr, repo) {
 		head: pr.headRefName,
 		base: pr.baseRefName,
 		mergedAt: pr.mergedAt,
+		openedAt: pr.createdAt,
+		closedAt: pr.closedAt,
+		additions: pr.additions,
+		deletions: pr.deletions,
+		changedFiles: pr.changedFiles,
+		author: pr.author?.login,
+		labels: (pr.labels ?? []).map((l) => ({ name: l.name, color: l.color })),
 		ghUpdatedAt: pr.updatedAt,
 		checks,
 		checksState: overall,

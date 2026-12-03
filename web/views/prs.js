@@ -1,49 +1,101 @@
 import { html, useState } from "../vendor/preact-htm.js";
 import { api, useStore } from "../lib/store.js";
-import { Chevron, Empty, SessionChip, colorOf, navigate, timeAgo, useTick } from "../lib/util.js";
+import { CI_STATES, DEFAULT_FILTERS, QUICK, REVIEW_STATES, SORTS, STATUSES, activeFilterCount, ageLabel, ageTone, agentsOf, attentionReasons, daysOpen, groupPrs, matchesFilters, prStatus, quickCounts, sortPrs } from "../lib/prs.js";
+import { Chevron, Empty, SessionChip, colorOf, navigate, sessionName, timeAgo, useTick } from "../lib/util.js";
 
-const STATE_TONE = { OPEN: "ok", MERGED: "accent", CLOSED: "bad" };
-const CHECK_TONE = { passed: "ok", failed: "bad", pending: "warn", none: "" };
-const CHECK_ICON = { passed: "✓", failed: "✗", pending: "◌" };
-const REVIEW_TONE = { APPROVED: "ok", CHANGES_REQUESTED: "bad", REVIEW_REQUIRED: "warn" };
-const MERGEABLE_TONE = { MERGEABLE: "ok", CONFLICTING: "bad", UNKNOWN: "" };
+const FILTER_KEY = "pi-hub-pr-filters";
+const CHECK_ICON = { passed: "✓", failed: "✗", pending: "◌", none: "–" };
+const CHECK_RANK = { failed: 0, pending: 1, passed: 2 };
+const CI_BADGE = { passed: ["ok", "passing"], failed: ["bad", "failing"], pending: ["warn", "running"], none: ["", "no checks"] };
+const REVIEW_BADGE = { APPROVED: ["ok", "✓ approved"], CHANGES_REQUESTED: ["bad", "✗ changes requested"], REVIEW_REQUIRED: ["warn", "◌ needs review"], NONE: ["", "no review yet"] };
+const MERGE_BADGE = { MERGEABLE: ["ok", "✓ no conflicts"], CONFLICTING: ["bad", "✗ conflicts"], UNKNOWN: ["", "checking…"] };
 
-function label(value) {
-	return String(value ?? "").toLowerCase().replace(/_/g, " ");
+function loadFilters() {
+	try {
+		return { ...DEFAULT_FILTERS, ...JSON.parse(localStorage.getItem(FILTER_KEY) ?? "{}") };
+	} catch {
+		return { ...DEFAULT_FILTERS };
+	}
 }
 
-function PrCard({ pr }) {
+function saveFilters(filters) {
+	try {
+		localStorage.setItem(FILTER_KEY, JSON.stringify(filters));
+	} catch {}
+}
+
+function Badge({ name, tone, children, onClick, disabled, title }) {
+	const body = html`<span class="pr-badge-k">${name}</span><span class="pr-badge-v">${children}</span>`;
+	return onClick
+		? html`<button class=${`pr-badge pill-btn tone-${tone || "none"}`} title=${title} disabled=${disabled} onClick=${onClick}>${body}</button>`
+		: html`<span class=${`pr-badge tone-${tone || "none"}`} title=${title}>${body}</span>`;
+}
+
+function AgeCounter({ pr, staleDays }) {
+	const days = daysOpen(pr);
+	if (days === undefined) return null;
+	const tone = pr.state === "OPEN" ? ageTone(days, staleDays) : "done";
+	return html`<div class=${`pr-age age-${tone}`} title=${ageLabel(pr)}>
+		<span class="pr-age-n">${days}</span>
+		<span class="pr-age-k">${days === 1 ? "day" : "days"}<br />${pr.state === "OPEN" ? "open" : "was open"}</span>
+	</div>`;
+}
+
+function GhLabel({ label }) {
+	const color = /^[0-9a-f]{6}$/i.test(label.color ?? "") ? `#${label.color}` : "var(--ink-faint)";
+	return html`<span class="gh-label" style=${`--l:${color}`}>${label.name}</span>`;
+}
+
+function PrCard({ pr, staleDays, task }) {
 	const [open, setOpen] = useState(pr.checksState === "failed");
 	const checks = pr.checks ?? [];
-	const failedFirst = [...checks].sort((a, b) => ({ failed: 0, pending: 1, passed: 2 })[a.state] - ({ failed: 0, pending: 1, passed: 2 })[b.state]);
-	const passedCount = checks.filter((c) => c.state === "passed").length;
-	const ids = pr.sessionIds?.length ? pr.sessionIds : pr.sessionId ? [pr.sessionId] : [];
-	return html`<div class="card glossy pr-card" style=${`--c:${colorOf(ids[0])}`}>
-		<div class="accent-bar"></div>
-		<div class="row tiny muted">
-			<span class="mono ellipsis">${pr.repo}</span>
-			<span class="faint">#${pr.number}</span>
-			<span class="spacer"></span>
-			<span class=${`pill ${STATE_TONE[pr.state] ?? ""}`}>${label(pr.state)}</span>
-			${pr.isDraft ? html`<span class="pill">draft</span>` : null}
-			${pr.watched ? html`<span class="pill accent" title="Linked by an agent, tracked outside its working directory">watched</span>` : null}
+	const sorted = [...checks].sort((a, b) => (CHECK_RANK[a.state] ?? 3) - (CHECK_RANK[b.state] ?? 3));
+	const passed = checks.filter((c) => c.state === "passed").length;
+	const ids = agentsOf(pr);
+	const status = prStatus(pr);
+	const meta = STATUSES.find((s) => s.key === status);
+	const [ciTone, ciText] = CI_BADGE[pr.checksState] ?? CI_BADGE.none;
+	const [reviewTone, reviewText] = REVIEW_BADGE[pr.reviewDecision] ?? REVIEW_BADGE.NONE;
+	const [mergeTone, mergeText] = MERGE_BADGE[pr.mergeable] ?? MERGE_BADGE.UNKNOWN;
+	const reasons = attentionReasons(pr, staleDays);
+	const sized = Number.isFinite(pr.additions) || Number.isFinite(pr.changedFiles);
+	return html`<div class=${`card glossy pr-card st-${status}`} style=${`--c:${colorOf(ids[0])}`} data-pr=${pr.id}>
+		<div class="pr-stripe"></div>
+		<div class="pr-head">
+			<div class="col" style="gap:6px;min-width:0;flex:1">
+				<div class="row tiny muted wrap" style="gap:8px">
+					<span class=${`pr-status st-${status}`}>${meta.icon} ${meta.label}</span>
+					<span class="mono ellipsis">${pr.repo}</span>
+					<span class="faint mono">#${pr.number}</span>
+					${pr.watched ? html`<span class="pill accent" title="Linked by an agent, tracked outside its working directory">watched</span>` : null}
+				</div>
+				<a class="pr-title" href=${pr.url} target="_blank" rel="noreferrer">${pr.title}</a>
+				<div class="row tiny muted wrap" style="gap:6px">
+					${pr.author ? html`<span>by <b class="pr-author">${pr.author}</b></span><span class="faint">·</span>` : null}
+					<span class="mono branch">${pr.head}</span>
+					<span class="faint">→</span>
+					<span class="mono branch">${pr.base}</span>
+					${sized
+						? html`<span class="faint">·</span><span class="pr-size"><span class="add">+${pr.additions ?? 0}</span> <span class="del">−${pr.deletions ?? 0}</span>${Number.isFinite(pr.changedFiles) ? html` <span class="faint">in ${pr.changedFiles} ${pr.changedFiles === 1 ? "file" : "files"}</span>` : null}</span>`
+						: null}
+				</div>
+			</div>
+			<${AgeCounter} pr=${pr} staleDays=${staleDays} />
 		</div>
-		<a class="pr-title" href=${pr.url} target="_blank" rel="noreferrer">${pr.title}</a>
-		<div class="row small muted wrap">
-			<span class="mono tiny branch">${pr.head}</span>
-			<span class="faint">→</span>
-			<span class="mono tiny branch">${pr.base}</span>
+		<div class="row wrap" style="gap:6px">
+			<${Badge} name="CI" tone=${ciTone} disabled=${!checks.length} title=${checks.length ? "Show checks" : "No checks reported"} onClick=${() => setOpen(!open)}>
+				${CHECK_ICON[pr.checksState] ?? "·"} ${ciText}${checks.length ? ` ${passed}/${checks.length}` : ""} ${checks.length ? html`<${Chevron} open=${open} />` : null}
+			<//>
+			<${Badge} name="Review" tone=${reviewTone}>${reviewText}<//>
+			${status === "merged" || status === "closed" ? null : html`<${Badge} name="Merge" tone=${mergeTone}>${mergeText}<//>`}
+			${(pr.labels ?? []).map((label) => html`<${GhLabel} label=${label} />`)}
 		</div>
-		<div class="row wrap">
-			${pr.reviewDecision && pr.reviewDecision !== "NONE" ? html`<span class=${`pill ${REVIEW_TONE[pr.reviewDecision] ?? ""}`}>review: ${label(pr.reviewDecision)}</span>` : html`<span class="pill">no review</span>`}
-			${pr.mergeable ? html`<span class=${`pill ${MERGEABLE_TONE[pr.mergeable] ?? ""}`}>${label(pr.mergeable)}</span>` : null}
-			<button class=${`pill pill-btn ${CHECK_TONE[pr.checksState] ?? ""}`} disabled=${!checks.length} onClick=${() => setOpen(!open)}>
-				${CHECK_ICON[pr.checksState] ?? "·"} checks ${checks.length ? `${passedCount}/${checks.length}` : "none"} ${checks.length ? html`<${Chevron} open=${open} />` : ""}
-			</button>
-		</div>
+		${reasons.length
+			? html`<div class="pr-reasons row wrap">${reasons.map((r) => html`<span class=${`pr-reason tone-${r.tone}`}>${r.tone === "ok" ? "✓" : "!"} ${r.text}</span>`)}</div>`
+			: null}
 		${open && checks.length
-			? html`<div class="well col" style="gap:4px;padding:8px 12px">
-					${failedFirst.map(
+			? html`<div class="well col pr-checks">
+					${sorted.map(
 						(check) => html`<div class="row small">
 							<span class=${`check-mark ${check.state}`}>${CHECK_ICON[check.state] ?? "·"}</span>
 							<span class="ellipsis" style="flex:1">${check.name}</span>
@@ -52,12 +104,37 @@ function PrCard({ pr }) {
 					)}
 				</div>`
 			: null}
-		<div class="row wrap">
+		<div class="row wrap pr-foot">
 			${ids.map((id) => html`<${SessionChip} id=${id} onClick=${() => navigate(`#/agents/${encodeURIComponent(id)}`)} />`)}
+			${task ? html`<a class="pill task-chip" href="#/tasks" title=${`Task: ${task.title}`}>☐ ${task.title.length > 30 ? `${task.title.slice(0, 29)}…` : task.title}</a>` : null}
 			<span class="spacer"></span>
-			<span class="tiny faint">${pr.mergedAt ? `merged ${timeAgo(Date.parse(pr.mergedAt))} ago · ` : ""}polled ${timeAgo(pr.lastPolled ?? pr.updatedAt)}</span>
+			<span class="tiny faint">${ageLabel(pr)}${pr.mergedAt ? ` · merged ${timeAgo(Date.parse(pr.mergedAt))} ago` : ""} · polled ${timeAgo(pr.lastPolled ?? pr.updatedAt)}</span>
 		</div>
 	</div>`;
+}
+
+function Select({ label, value, options, onChange, all }) {
+	return html`<label class="pr-filter">
+		<span class="tiny faint">${label}</span>
+		<select class="input" aria-label=${label} value=${value} onChange=${(e) => onChange(e.target.value)}>
+			<option value="">${all}</option>
+			${options.map((o) => html`<option value=${o.key}>${o.label}</option>`)}
+		</select>
+	</label>`;
+}
+
+function Group({ title, tone, prs, staleDays, tasks, collapsible = false }) {
+	const [expanded, setExpanded] = useState(false);
+	const open = !collapsible || expanded;
+	if (!prs.length) return null;
+	return html`<section class="pr-group">
+		<button class=${`pr-group-head tone-${tone}`} disabled=${!collapsible} onClick=${() => setExpanded(!expanded)}>
+			<span>${title}</span>
+			<span class="pr-group-n">${prs.length}</span>
+			<${Chevron} open=${open} />
+		</button>
+		${open ? html`<div class="grid cards">${prs.map((pr) => html`<${PrCard} key=${pr.id} pr=${pr} staleDays=${staleDays} task=${pr.taskId ? tasks.get(pr.taskId) : undefined} />`)}</div>` : null}
+	</section>`;
 }
 
 export function PrsView() {
@@ -65,10 +142,25 @@ export function PrsView() {
 	useTick(15000);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
-	const order = { OPEN: 0, MERGED: 1, CLOSED: 2 };
-	const prs = [...state.prs.values()].sort((a, b) => (order[a.state] ?? 3) - (order[b.state] ?? 3) || (Date.parse(b.ghUpdatedAt ?? "") || b.updatedAt || 0) - (Date.parse(a.ghUpdatedAt ?? "") || a.updatedAt || 0));
-	const open = prs.filter((p) => p.state === "OPEN");
-	const failing = open.filter((p) => p.checksState === "failed").length;
+	const [filters, setFiltersState] = useState(loadFilters);
+	const staleDays = Math.max(1, Number(state.config?.prStaleDays) || 7);
+	const setFilters = (patch) => {
+		const next = typeof patch === "function" ? patch(filters) : { ...filters, ...patch };
+		setFiltersState(next);
+		saveFilters(next);
+	};
+	const all = [...state.prs.values()];
+	const active = all.filter((p) => p.state === "OPEN");
+	const counts = quickCounts(all, { staleDays });
+	const shown = sortPrs(
+		all.filter((pr) => matchesFilters(pr, filters, { staleDays })),
+		filters.sort,
+		{ staleDays },
+	);
+	const repos = [...new Set(all.map((p) => p.repo))].sort().map((repo) => ({ key: repo, label: repo }));
+	const agents = [...new Set(all.flatMap(agentsOf))].map((id) => ({ key: id, label: sessionName(state.sessions.get(id) ?? { id }) }));
+	const filtered = activeFilterCount(filters);
+	const groups = groupPrs(shown, { staleDays });
 
 	const refresh = async () => {
 		setBusy(true);
@@ -82,20 +174,64 @@ export function PrsView() {
 		}
 	};
 
-	return html`<div class="page">
+	const statusTabs = [{ key: "active", label: "Active" }, ...STATUSES, { key: "", label: "All" }];
+
+	const body = () => {
+		if (state.hub?.gh === false) return html`<${Empty} icon="⑂" title="GitHub CLI not found">Install <code>gh</code> and run <code>gh auth login</code> so the hub can track pull requests for your agents' branches.<//>`;
+		if (!all.length) return html`<${Empty} icon="⑂" title="No pull requests yet">PRs for branches your online agents are working on show up here automatically.<//>`;
+		if (!shown.length)
+			return html`<${Empty} icon="⌕" title="No pull requests match these filters">
+				<button class="btn" onClick=${() => setFilters({ ...DEFAULT_FILTERS, sort: filters.sort })}>Clear filters</button>
+			<//>`;
+		if (filters.sort !== "attention") return html`<div class="grid cards">${shown.map((pr) => html`<${PrCard} key=${pr.id} pr=${pr} staleDays=${staleDays} task=${pr.taskId ? state.tasks.get(pr.taskId) : undefined} />`)}</div>`;
+		return html`<div class="col" style="gap:18px">
+			<${Group} title="Needs attention" tone="bad" prs=${groups.attention} staleDays=${staleDays} tasks=${state.tasks} />
+			<${Group} title="In progress" tone="ok" prs=${groups.active} staleDays=${staleDays} tasks=${state.tasks} />
+			<${Group} title="Merged and closed" tone="done" prs=${groups.done} staleDays=${staleDays} tasks=${state.tasks} collapsible=${filters.status !== "merged" && filters.status !== "closed"} />
+		</div>`;
+	};
+
+	return html`<div class="page prs-page">
 		<div class="page-head">
 			<div>
 				<div class="page-title">Pull requests</div>
-				<div class="page-sub">${open.length} open · ${failing} with failing checks${state.config?.prPollSeconds ? ` · polls every ${state.config.prPollSeconds}s` : ""}</div>
+				<div class="page-sub">${active.length} open · ${counts.attention} need attention · stale after ${staleDays} days${state.config?.prPollSeconds ? ` · polls every ${state.config.prPollSeconds}s` : ""}</div>
 			</div>
 			<span class="spacer"></span>
 			${error ? html`<span class="small" style="color:var(--bad)">${error}</span>` : null}
 			<button class="btn" disabled=${busy || state.hub?.gh === false} onClick=${refresh}>${busy ? "Refreshing…" : "↻ Refresh"}</button>
 		</div>
-		${state.hub?.gh === false
-			? html`<${Empty} icon="⑂" title="GitHub CLI not found">Install <code>gh</code> and run <code>gh auth login</code> so the hub can track pull requests for your agents' branches.<//>`
-			: prs.length
-				? html`<div class="grid cards">${prs.map((pr) => html`<${PrCard} key=${pr.id} pr=${pr} />`)}</div>`
-				: html`<${Empty} icon="⑂" title="No pull requests yet">PRs for branches your online agents are working on show up here automatically.<//>`}
+		${all.length
+			? html`<div class="pr-quick">
+					${QUICK.map(
+						(q) => html`<button class=${`pr-quick-tile tone-${counts[q.key] ? q.tone : "zero"} ${filters.quick === q.key ? "on" : ""}`} aria-pressed=${filters.quick === q.key} onClick=${() => setFilters({ quick: filters.quick === q.key ? "" : q.key, status: filters.quick === q.key ? filters.status : "active" })}>
+							<span class="pr-quick-n">${counts[q.key]}</span>
+							<span class="pr-quick-k">${q.label}</span>
+						</button>`,
+					)}
+				</div>
+				<div class="pr-filters">
+					<div class="segmented pr-status-tabs">
+						${statusTabs.map((s) => html`<button class=${filters.status === s.key ? "on" : ""} onClick=${() => setFilters({ status: s.key })}>${s.label}</button>`)}
+					</div>
+					<input class="input pr-search" type="search" placeholder="Search PRs…" title="Matches title, repo, number, branch, author and labels" value=${filters.text} onInput=${(e) => setFilters({ text: e.target.value })} />
+					<${Select} label="CI" value=${filters.ci} options=${CI_STATES} all="Any CI" onChange=${(ci) => setFilters({ ci })} />
+					<${Select} label="Review" value=${filters.review} options=${REVIEW_STATES} all="Any review" onChange=${(review) => setFilters({ review })} />
+					${agents.length > 1 ? html`<${Select} label="Agent" value=${filters.agent} options=${agents} all="All agents" onChange=${(agent) => setFilters({ agent })} />` : null}
+					${repos.length > 1 ? html`<${Select} label="Repo" value=${filters.repo} options=${repos} all="All repos" onChange=${(repo) => setFilters({ repo })} />` : null}
+				</div>
+				<div class="row tiny muted pr-showing">
+					<span>Showing ${shown.length} of ${all.length}</span>
+					${filtered ? html`<button class="link-btn" onClick=${() => setFilters({ ...DEFAULT_FILTERS, sort: filters.sort })}>clear ${filtered} ${filtered === 1 ? "filter" : "filters"}</button>` : null}
+					<span class="spacer"></span>
+					<label class="row pr-sort">
+						<span>Sort</span>
+						<select class="input" aria-label="Sort" value=${filters.sort} onChange=${(e) => setFilters({ sort: e.target.value })}>
+							${SORTS.map((s) => html`<option value=${s.key}>${s.label}</option>`)}
+						</select>
+					</label>
+				</div>`
+			: null}
+		${body()}
 	</div>`;
 }
