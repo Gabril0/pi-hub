@@ -1,11 +1,12 @@
 import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
+import type { LineComment } from "./llm";
 
 export const MAX_STAGED = 2;
 
 export interface StagedDecision {
 	decision: "approved" | "denied" | "cancelled";
 	comment?: string;
-	lineComments?: any[];
+	lineComments?: LineComment[];
 	content?: string;
 }
 
@@ -246,8 +247,8 @@ export class StagedQueue {
 		let verdict: Reconcile;
 		try {
 			verdict = await deps.reconcile({ ctx: next.ctx, changedPath: head.path, previous: next.assumed.get(head) ?? "", current: final, why, nextPath: next.path, nextBefore, nextAfter: rebased ?? next.after, conflict });
-		} catch (error: any) {
-			verdict = conflict ? { kind: "redo", reason: `it could not be re-checked (${error.message})` } : { kind: "unaffected" };
+		} catch (error) {
+			verdict = conflict ? { kind: "redo", reason: `it could not be re-checked (${error instanceof Error ? error.message : String(error)})` } : { kind: "unaffected" };
 		}
 		if (!this.entries.includes(next)) return false;
 		if (verdict.kind === "redo" || (conflict && verdict.kind === "unaffected")) {
@@ -323,9 +324,9 @@ export class StagedQueue {
 		const raw = modified ? deps.restore(final, head.rawBase) : head.rawAfter;
 		try {
 			deps.writeDisk(head.absPath, raw);
-		} catch (error: any) {
-			await deps.applied(head.id, false, error.message).catch(() => {});
-			this.notes.push(`Your approved change to ${head.path} could not be written: ${error.message}`);
+		} catch (error) {
+			await deps.applied(head.id, false, error instanceof Error ? error.message : String(error)).catch(() => {});
+			this.notes.push(`Your approved change to ${head.path} could not be written: ${error instanceof Error ? error.message : String(error)}`);
 			return { ...unchanged, why: "it could not be written", cancelled: false };
 		}
 		deps.onApplied?.(head.absPath);

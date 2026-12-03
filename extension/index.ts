@@ -3,7 +3,8 @@ import { constants, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { access } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, dirname, isAbsolute, relative } from "node:path";
-import { createEditToolDefinition, createReadToolDefinition, createWriteToolDefinition, type ExtensionAPI, type ExtensionContext } from "@mariozechner/pi-coding-agent";
+import { type AgentToolResult, createEditToolDefinition, createReadToolDefinition, createWriteToolDefinition, type ExtensionAPI, type ExtensionContext } from "@mariozechner/pi-coding-agent";
+import type { ImageContent, TextContent } from "@mariozechner/pi-ai";
 import { Type } from "typebox";
 import { buildProposal, changedSinceProposal, diffStats, normalizeToLF, type Proposal, rebaseChange, resolveToolPath, restoreFormat, rewriteInputForContent, stripBom } from "./edits";
 import { type StagedEntry, StagedQueue } from "./lookahead";
@@ -13,8 +14,51 @@ import { listModels, modelKey, switchModel } from "./models";
 import { taskUpdateText } from "./task-text";
 import { diffSnapshots, isReadOnlyCommand, type Snapshot, takeSnapshot } from "./snapshot";
 import { converseAboutProposal, explainChange, formatLineComments, type LineComment, reconcileBufferedChange, reviseProposal, summarizeSession } from "./llm";
-import { isTestCommand } from "../hub/test-parsers.mjs";
-import { parsePrRefs, prKey } from "../hub/github.mjs";
+import { isTestCommand } from "../hub/test-parsers.ts";
+import { parsePrRefs, prKey } from "../hub/github.ts";
+import type { Changeset, GraphLink, HubConfig, InboxItem, Note, Review, Session, Task } from "../hub/types.ts";
+import type { TaskKnowledge } from "./task-text";
+
+type ReviewMessage = Extract<ChannelMessage, { type: "review_ask" | "review_revise" }>;
+
+interface CreatedItem {
+	id: string;
+	status: string;
+	auto?: string;
+}
+
+interface AgentInfo {
+	id: string;
+	name: string;
+	color?: string;
+	repo?: string;
+	branch?: string;
+	status?: string;
+	task?: string;
+	files?: string[];
+}
+
+interface PrRef {
+	repo: string;
+	number: number;
+}
+
+function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+function errorStatus(error: unknown): number | undefined {
+	if (typeof error !== "object" || error === null || !("status" in error)) return undefined;
+	return typeof error.status === "number" ? error.status : undefined;
+}
+
+function fieldOf(value: unknown, key: string): unknown {
+	return typeof value === "object" && value !== null && key in value ? (value as Record<string, unknown>)[key] : undefined;
+}
+
+function commandOf(input: unknown): string {
+	return String(fieldOf(input, "command") ?? "");
+}
 
 interface PendingReview {
 	id: string;
@@ -70,20 +114,22 @@ function hexToAnsi(hex: string): string {
 	return `\x1b[38;2;${(value >> 16) & 255};${(value >> 8) & 255};${value & 255}m`;
 }
 
-function textOf(content: any): string {
+function textOf(content: unknown): string {
 	if (typeof content === "string") return content;
 	if (!Array.isArray(content)) return "";
 	return content
-		.filter((c) => c?.type === "text")
-		.map((c) => c.text)
+		.filter((c: unknown) => fieldOf(c, "type") === "text")
+		.map((c: unknown) => String(fieldOf(c, "text") ?? ""))
 		.join("\n");
 }
 
-function toolSummary(toolName: string, args: any): string {
+function toolSummary(toolName: string, args: unknown): string {
 	if (!args || typeof args !== "object") return toolName;
-	if (toolName === "bash") return String(args.command ?? "");
-	if (typeof args.path === "string") return args.path;
-	if (typeof args.pattern === "string") return args.pattern;
+	if (toolName === "bash") return commandOf(args);
+	const path = fieldOf(args, "path");
+	if (typeof path === "string") return path;
+	const pattern = fieldOf(args, "pattern");
+	if (typeof pattern === "string") return pattern;
 	try {
 		return JSON.stringify(args).slice(0, 200);
 	} catch {
@@ -249,14 +295,14 @@ export default function piHub(pi: ExtensionAPI) {
 		} catch {
 			return;
 		}
-		const { session, workspaceSlot: slot } = await client.post("/api/sessions/register", info);
+		const { session, workspaceSlot: slot } = await client.post<{ session: Session; workspaceSlot?: { ordinal: number; of: number } | null }>("/api/sessions/register", info);
 		color = session.color;
 		workspaceSlot = slot ?? null;
 		for (const ref of session.watchedPRs ?? []) watchedPrKeys.add(prKey(ref));
 		trust = session.trust ?? "review";
 		if (session.reviewMode === "checkpoint" || session.reviewMode === "gate") reviewMode = session.reviewMode;
 		try {
-			const agentConfig = await client.get("/api/agent-config");
+			const agentConfig = await client.get<Partial<Pick<HubConfig, "summaries" | "review">>>("/api/agent-config");
 			summaryConfig = agentConfig.summaries ?? summaryConfig;
 			lookahead = lookaheadAllowed && agentConfig.review?.lookahead !== false;
 		} catch {}
@@ -266,34 +312,34 @@ export default function piHub(pi: ExtensionAPI) {
 	async function resync() {
 		for (const [reviewId, pending] of pendingReviews) {
 			try {
-				const { review } = await client.get(`/api/reviews/${reviewId}`);
+				const { review } = await client.get<{ review: Review }>(`/api/reviews/${reviewId}`);
 				if (review.status === "approved") pending.resolve({ decision: "approved", content: review.finalContent, comment: review.comment });
-				else if (review.status === "denied") pending.resolve({ decision: "denied", comment: review.comment, lineComments: review.lineComments });
+				else if (review.status === "denied") pending.resolve({ decision: "denied", comment: review.comment, lineComments: review.lineComments?.map((c) => ({ side: c.side ?? "new", line: c.line, text: c.text })) });
 				else if (review.status === "stale" || review.status === "cancelled") await recreateReview(reviewId, pending);
-			} catch (error: any) {
-				if (error?.status === 404) await recreateReview(reviewId, pending).catch(() => {});
+			} catch (error) {
+				if (errorStatus(error) === 404) await recreateReview(reviewId, pending).catch(() => {});
 			}
 		}
 		for (const [questionId, pending] of [...pendingQuestions]) {
 			try {
-				const { item } = await client.get(`/api/inbox/${questionId}`);
+				const { item } = await client.get<{ item: InboxItem }>(`/api/inbox/${questionId}`);
 				if (item.resolved && typeof item.answer === "string") pending.resolve(item.answer);
 				else if (item.resolved) await recreateQuestion(questionId, pending);
-			} catch (error: any) {
-				if (error?.status === 404) await recreateQuestion(questionId, pending).catch(() => {});
+			} catch (error) {
+				if (errorStatus(error) === 404) await recreateQuestion(questionId, pending).catch(() => {});
 			}
 		}
 		renderStatus();
 	}
 
 	async function recreateQuestion(oldId: string, pending: PendingQuestion) {
-		const created = await client.post("/api/questions", { sessionId: id, question: pending.question, options: pending.options });
+		const created = await client.post<CreatedItem>("/api/questions", { sessionId: id, question: pending.question, options: pending.options });
 		pendingQuestions.delete(oldId);
 		pendingQuestions.set(created.id, pending);
 	}
 
 	async function recreateReview(oldId: string, pending: PendingReview) {
-		const created = await client.post("/api/reviews", {
+		const created = await client.post<CreatedItem>("/api/reviews", {
 			sessionId: id,
 			toolCallId: pending.toolCallId,
 			tool: pending.proposal.tool,
@@ -321,7 +367,7 @@ export default function piHub(pi: ExtensionAPI) {
 		void client.openChannel(register);
 	}
 
-	async function handleReviewAsk(message: ChannelMessage, revise: boolean) {
+	async function handleReviewAsk(message: ReviewMessage, revise: boolean) {
 		const pending = pendingReviews.get(message.reviewId);
 		if (!pending) {
 			await client.post(`/api/reviews/${message.reviewId}/chat`, { role: "system", text: "This review is no longer active in the agent." }).catch(() => {});
@@ -360,11 +406,11 @@ export default function piHub(pi: ExtensionAPI) {
 					await client.post(`/api/reviews/${message.reviewId}/chat`, { role: "agent", text: reply.text });
 				}
 			}
-		} catch (error: any) {
+		} catch (error) {
 			if (signal.aborted) return;
 			const text = revise
-				? `Could not revise in place (${error.message}). Deny with your feedback instead and the agent will redo the change.`
-				: `Could not answer (${error.message}).`;
+				? `Could not revise in place (${errorMessage(error)}). Deny with your feedback instead and the agent will redo the change.`
+				: `Could not answer (${errorMessage(error)}).`;
 			await client.post(`/api/reviews/${message.reviewId}/chat`, { role: "system", text }).catch(() => {});
 		}
 	}
@@ -385,20 +431,20 @@ export default function piHub(pi: ExtensionAPI) {
 			const { text } = await knowledgeBrief(pending.proposal.absPath);
 			const reply = await explainChange(pending.ctx, { files: [{ path: pending.proposal.path, before: pending.proposal.oldContent, after: pending.latest }], reasons, knowledge: text }, signal);
 			if (!signal.aborted) await client.post(`/api/reviews/${reviewId}/diagram`, reply);
-		} catch (error: any) {
-			if (!signal.aborted) await client.post(`/api/reviews/${reviewId}/diagram`, { error: `Could not draw this (${error.message}).` }).catch(() => {});
+		} catch (error) {
+			if (!signal.aborted) await client.post(`/api/reviews/${reviewId}/diagram`, { error: `Could not draw this (${errorMessage(error)}).` }).catch(() => {});
 		}
 	}
 
 	async function handleChangesetExplain(changesetId: string, reasons: string[]) {
 		try {
 			if (!latestCtx) throw new Error("the agent session is not ready");
-			const { changeset } = await client.get(`/api/changesets/${changesetId}`);
-			const files = changeset.files.filter((file: any) => !file.binary && !file.tooLarge).map((file: any) => ({ path: file.path, before: file.before ?? "", after: file.after ?? "" }));
+			const { changeset } = await client.get<{ changeset: Changeset }>(`/api/changesets/${changesetId}`);
+			const files = changeset.files.filter((file) => !file.binary && !file.tooLarge).map((file) => ({ path: file.path, before: file.before ?? "", after: file.after ?? "" }));
 			const { text } = await knowledgeBrief(changeset.root ?? latestCtx.cwd);
 			await client.post(`/api/changesets/${changesetId}/diagram`, await explainChange(latestCtx, { files, reasons, knowledge: text }));
-		} catch (error: any) {
-			await client.post(`/api/changesets/${changesetId}/diagram`, { error: `Could not draw this (${error.message}).` }).catch(() => {});
+		} catch (error) {
+			await client.post(`/api/changesets/${changesetId}/diagram`, { error: `Could not draw this (${errorMessage(error)}).` }).catch(() => {});
 		}
 	}
 
@@ -425,8 +471,8 @@ export default function piHub(pi: ExtensionAPI) {
 		try {
 			const text = await summarizeSession(latestCtx);
 			client.event({ kind: "summary", text });
-		} catch (error: any) {
-			client.event({ kind: "error", text: `summary failed: ${error.message}` });
+		} catch (error) {
+			client.event({ kind: "error", text: `summary failed: ${errorMessage(error)}` });
 		}
 	}
 
@@ -471,7 +517,7 @@ export default function piHub(pi: ExtensionAPI) {
 				void runSummary();
 				break;
 			case "trust":
-				trust = message.mode;
+				trust = message.mode ?? "review";
 				renderStatus();
 				break;
 			case "lookahead":
@@ -507,7 +553,7 @@ export default function piHub(pi: ExtensionAPI) {
 		if (!ctx) return;
 		hubSwitch = wanted;
 		const result = await switchModel(ctx.modelRegistry, ctx.model, wanted, (model) => pi.setModel(model))
-			.catch((error: any) => ({ status: "failed" as const, message: error.message }))
+			.catch((error: unknown) => ({ status: "failed" as const, message: errorMessage(error) }))
 			.finally(() => (hubSwitch = undefined));
 		if (result.status === "failed") client.event({ kind: "error", text: `model switch failed: ${result.message}` });
 		if (result.status === "switched") reportModel(ctx);
@@ -601,8 +647,8 @@ export default function piHub(pi: ExtensionAPI) {
 
 	pi.on("message_end", async (event, ctx) => {
 		latestCtx = ctx;
-		const message: any = event.message;
-		if (message?.role !== "assistant") return;
+		const message = event.message;
+		if (message.role !== "assistant") return;
 		const text = textOf(message.content);
 		if (text.trim()) {
 			client.event({ kind: "assistant", text });
@@ -625,8 +671,7 @@ export default function piHub(pi: ExtensionAPI) {
 	pi.on("agent_end", async (event, ctx) => {
 		latestCtx = ctx;
 		const cwd = ctx.cwd;
-		const messages: any[] = (event as any).messages ?? [];
-		const lastAssistant = [...messages].reverse().find((m) => m?.role === "assistant");
+		const lastAssistant = [...event.messages].reverse().find((m) => m.role === "assistant");
 		const error = lastAssistant?.stopReason === "error" ? lastAssistant.errorMessage ?? "error" : lastAssistant?.stopReason === "aborted" ? "aborted" : undefined;
 		const finish = async () => {
 			client.event({ kind: "agent_end", text: textOf(lastAssistant?.content), error, files: [...runFiles] });
@@ -658,8 +703,8 @@ export default function piHub(pi: ExtensionAPI) {
 
 	async function teamContext(cwd: string): Promise<string | undefined> {
 		try {
-			const { agents } = await Promise.race([client.get("/api/agents"), new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 1500))]);
-			const others = (agents as any[]).filter((agent) => agent.id !== id);
+			const { agents } = await Promise.race([client.get<{ agents: AgentInfo[] }>("/api/agents"), new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timeout")), 1500))]);
+			const others = agents.filter((agent) => agent.id !== id);
 			if (!others.length) return undefined;
 			const lines = others.map((agent) => {
 				const files = (agent.files ?? []).map((file: string) => relativeTo(cwd, file)).slice(0, 8);
@@ -690,25 +735,27 @@ export default function piHub(pi: ExtensionAPI) {
 
 	function currentIntent(ctx: ExtensionContext): string | undefined {
 		try {
-			const entries: any[] = ctx.sessionManager.getBranch();
+			const entries = ctx.sessionManager.getBranch();
 			for (let i = entries.length - 1; i >= 0; i--) {
-				const message = entries[i]?.message;
-				if (entries[i]?.type === "message" && message?.role === "assistant") {
+				const entry = entries[i];
+				if (entry?.type !== "message") continue;
+				const message = entry.message;
+				if (message.role === "assistant") {
 					const text = textOf(message.content).trim();
 					if (text) return text.slice(0, 600);
 				}
-				if (entries[i]?.type === "message" && message?.role === "user") return undefined;
+				if (message.role === "user") return undefined;
 			}
 		} catch {}
 		return undefined;
 	}
 
-	async function watchPrsIn(text: string, short = false): Promise<Array<{ repo: string; number: number }>> {
+	async function watchPrsIn(text: string, short = false): Promise<PrRef[]> {
 		const refs = parsePrRefs(text, { short }).filter((ref) => !watchedPrKeys.has(prKey(ref)));
 		if (!refs.length) return [];
 		for (const ref of refs) watchedPrKeys.add(prKey(ref));
 		try {
-			const result = await client.post(`/api/sessions/${encodeURIComponent(id)}/watch-prs`, { refs });
+			const result = await client.post<{ added?: PrRef[] }>(`/api/sessions/${encodeURIComponent(id)}/watch-prs`, { refs });
 			return result.added ?? [];
 		} catch (error) {
 			for (const ref of refs) watchedPrKeys.delete(prKey(ref));
@@ -729,7 +776,7 @@ export default function piHub(pi: ExtensionAPI) {
 		void watchPrsIn(inputText(event.input)).catch(() => {});
 		if (staging() && (event.toolName === "edit" || event.toolName === "write")) return;
 		if (gateEnabled && reviewMode === "gate" && event.toolName === "bash") {
-			const command = String((event.input as any)?.command ?? "");
+			const command = commandOf(event.input);
 			if (!isReadOnlyCommand(command)) {
 				if (staged.size) await staged.drained(ctx.signal);
 				const before = await takeSnapshot(ctx.cwd).catch(() => undefined);
@@ -743,9 +790,9 @@ export default function piHub(pi: ExtensionAPI) {
 		if (proposal.oldContent === proposal.newContent && !proposal.isNew) return;
 		if (!(await client.ready())) return terminalFallback(proposal, ctx);
 
-		let created: { id: string; status: string; auto?: string };
+		let created: CreatedItem;
 		try {
-			created = await client.post("/api/reviews", {
+			created = await client.post<CreatedItem>("/api/reviews", {
 				sessionId: id,
 				toolCallId: event.toolCallId,
 				tool: proposal.tool,
@@ -797,7 +844,7 @@ export default function piHub(pi: ExtensionAPI) {
 	pi.on("tool_result", async (event, ctx) => {
 		latestCtx = ctx;
 		const reviewId = reviewByToolCall.get(event.toolCallId);
-		let patched: { content: any[] } | undefined;
+		let patched: { content: (TextContent | ImageContent)[] } | undefined;
 		if (reviewId) {
 			reviewByToolCall.delete(event.toolCallId);
 			void client.post(`/api/reviews/${reviewId}/applied`, { ok: !event.isError, error: event.isError ? textOf(event.content).slice(0, 500) : undefined }).catch(() => {});
@@ -812,22 +859,22 @@ export default function piHub(pi: ExtensionAPI) {
 			bashSnapshots.delete(event.toolCallId);
 			const before = await bashBefore;
 			const after = before ? await takeSnapshot(ctx.cwd).catch(() => undefined) : undefined;
-			if (before && after) void reportChanges(before, ctx.cwd, "bash", String((event.input as any)?.command ?? ""), after);
+			if (before && after) void reportChanges(before, ctx.cwd, "bash", commandOf(event.input), after);
 		}
 		if (event.toolName === "bash" && !event.isError) void watchPrsIn(textOf(event.content)).catch(() => {});
-		if (event.toolName === "bash" && isTestCommand((event.input as any)?.command)) {
+		if (event.toolName === "bash" && isTestCommand(commandOf(event.input))) {
 			const output = textOf(event.content);
 			const commandExit = output.match(/Command exited with code (\d+)\s*$/i);
 			const exitCode = commandExit ? Number(commandExit[1]) : event.isError ? 1 : 0;
-			void client.post("/api/tests/ingest", { sessionId: id, cwd: ctx.cwd, command: (event.input as any).command, output, exitCode }).catch(() => {});
+			void client.post("/api/tests/ingest", { sessionId: id, cwd: ctx.cwd, command: commandOf(event.input), output, exitCode }).catch(() => {});
 		}
 		return patched;
 	});
 
-	function stagedResultNotes(toolName: string, toolCallId: string, input: any, isError: boolean): string[] {
+	function stagedResultNotes(toolName: string, toolCallId: string, input: unknown, isError: boolean): string[] {
 		const notes: string[] = [];
 		if (stagedCalls.delete(toolCallId) && !isError) notes.push("[pi hub] This change is staged for human review and is not on disk yet. Reads through the read tool already show it, so keep going with your next step. You will be told if the reviewer changes or rejects it.");
-		const readsDisk = ["grep", "find", "ls"].includes(toolName) || (toolName === "bash" && isReadOnlyCommand(String(input?.command ?? "")));
+		const readsDisk = ["grep", "find", "ls"].includes(toolName) || (toolName === "bash" && isReadOnlyCommand(commandOf(input)));
 		if (readsDisk && staged.size) notes.push(`[pi hub] Staged changes to ${staged.paths.join(", ")} are not on disk yet, so this output does not include them.`);
 		const review = staged.takeNotes();
 		if (review.length) notes.push(`[pi hub review]\n${review.join("\n")}`);
@@ -853,7 +900,7 @@ export default function piHub(pi: ExtensionAPI) {
 
 	pi.registerTool({
 		...baseEdit,
-		async execute(toolCallId: string, params: any, signal: AbortSignal | undefined, onUpdate: any, ctx: ExtensionContext): Promise<any> {
+		async execute(toolCallId, params, signal, onUpdate, ctx) {
 			if (!staging()) return createEditToolDefinition(ctx.cwd).execute(toolCallId, params, signal, onUpdate, ctx);
 			let readBase: string | undefined;
 			const operations = {
@@ -869,11 +916,11 @@ export default function piHub(pi: ExtensionAPI) {
 			};
 			return createEditToolDefinition(ctx.cwd, { operations }).execute(toolCallId, params, signal, onUpdate, ctx);
 		},
-	} as any);
+	});
 
 	pi.registerTool({
 		...baseWrite,
-		async execute(toolCallId: string, params: any, signal: AbortSignal | undefined, onUpdate: any, ctx: ExtensionContext): Promise<any> {
+		async execute(toolCallId, params, signal, onUpdate, ctx) {
 			if (!staging()) return createWriteToolDefinition(ctx.cwd).execute(toolCallId, params, signal, onUpdate, ctx);
 			const operations = {
 				mkdir: async () => {},
@@ -881,16 +928,16 @@ export default function piHub(pi: ExtensionAPI) {
 			};
 			return createWriteToolDefinition(ctx.cwd, { operations }).execute(toolCallId, params, signal, onUpdate, ctx);
 		},
-	} as any);
+	});
 
 	pi.registerTool({
 		...baseRead,
-		async execute(toolCallId: string, params: any, signal: AbortSignal | undefined, onUpdate: any, ctx: ExtensionContext): Promise<any> {
+		async execute(toolCallId, params, signal, onUpdate, ctx) {
 			const absPath = resolveToolPath(ctx.cwd, params.path);
 			const options = staged.has(absPath) ? { operations: { access: async () => {}, readFile: async (path: string) => stagedRead(path) } } : undefined;
 			return createReadToolDefinition(ctx.cwd, options).execute(toolCallId, params, signal, onUpdate, ctx);
 		},
-	} as any);
+	});
 
 	pi.registerTool({
 		name: "ask_user",
@@ -907,7 +954,7 @@ export default function piHub(pi: ExtensionAPI) {
 			const answers: Promise<{ text: string | undefined; via: string }>[] = [];
 			if (await client.ready()) {
 				try {
-					const created = await client.post("/api/questions", { sessionId: id, question: params.question, options: params.options ?? [] });
+					const created = await client.post<CreatedItem>("/api/questions", { sessionId: id, question: params.question, options: params.options ?? [] });
 					questionId = created.id;
 					answers.push(new Promise((resolve) => pendingQuestions.set(created.id, { question: params.question, options: params.options ?? [], resolve: (text) => resolve({ text, via: "hub" }) })));
 				} catch {}
@@ -916,7 +963,7 @@ export default function piHub(pi: ExtensionAPI) {
 				const dialog = params.options?.length
 					? ctx.ui.select(params.question, [...params.options, "(answer in hub)"], { signal: terminalAbort.signal })
 					: ctx.ui.input(params.question, "type an answer, or answer in the hub", { signal: terminalAbort.signal });
-				answers.push(dialog.then((text) => ({ text: text === "(answer in hub)" ? undefined : text, via: "terminal" })).then((r) => (r.text === undefined && questionId ? new Promise(() => {}) : r)) as any);
+				answers.push(dialog.then((text) => ({ text: text === "(answer in hub)" ? undefined : text, via: "terminal" })).then((r) => (r.text === undefined && questionId ? new Promise<{ text: string | undefined; via: string }>(() => {}) : r)));
 			}
 			if (!answers.length) return { content: [{ type: "text", text: "No way to reach the user (hub offline, no UI)." }], details: {}, isError: true };
 			const aborted = new Promise<{ text: undefined; via: string }>((resolve) => signal?.addEventListener("abort", () => resolve({ text: undefined, via: "abort" }), { once: true }));
@@ -960,10 +1007,10 @@ export default function piHub(pi: ExtensionAPI) {
 		parameters: Type.Object({
 			refs: Type.Array(Type.String({ description: "PR URL or owner/repo#number" })),
 		}),
-		async execute(_toolCallId, params): Promise<any> {
+		async execute(_toolCallId, params): Promise<AgentToolResult<Record<string, unknown>>> {
 			const joined = params.refs.join(" ");
 			const requested = parsePrRefs(joined, { short: true });
-			if (!requested.length) return { content: [{ type: "text", text: "No valid PR references. Use a github.com/owner/repo/pull/N URL or owner/repo#N." }], details: {}, isError: true };
+			if (!requested.length) return { content: [{ type: "text", text: "No valid PR references. Use a github.com/owner/repo/pull/N URL or owner/repo#N." }], details: {} };
 			const added = await watchPrsIn(joined, true);
 			const already = requested.length - added.length;
 			const text = [added.length ? `Now watching ${added.map((r) => `${r.repo}#${r.number}`).join(", ")}.` : "", already ? `${already} already watched.` : ""].filter(Boolean).join(" ");
@@ -983,9 +1030,9 @@ export default function piHub(pi: ExtensionAPI) {
 			to: Type.Optional(Type.String({ description: "For link: the destination" })),
 			label: Type.Optional(Type.String({ description: "For link: how the two relate" })),
 		}),
-		async execute(_toolCallId, params): Promise<any> {
+		async execute(_toolCallId, params): Promise<AgentToolResult<Record<string, unknown>>> {
 			if (params.action === "read") {
-				const found = await client.get(`/api/knowledge/context?session=${encodeURIComponent(id)}&target=${encodeURIComponent(params.target ?? "workspace")}`);
+				const found = await client.get<{ text?: string; id?: string }>(`/api/knowledge/context?session=${encodeURIComponent(id)}&target=${encodeURIComponent(params.target ?? "workspace")}`);
 				return { content: [{ type: "text", text: found.text || "Nothing is known about this yet." }], details: { id: found.id } };
 			}
 			if (params.action === "confirm") {
@@ -993,10 +1040,10 @@ export default function piHub(pi: ExtensionAPI) {
 				return { content: [{ type: "text", text: `Confirmed ${params.target}.` }], details: {} };
 			}
 			if (params.action === "note") {
-				const { note } = await client.post("/api/knowledge/notes", { sessionId: id, target: params.target ?? ".", text: params.text });
+				const { note } = await client.post<{ note: Note }>("/api/knowledge/notes", { sessionId: id, target: params.target ?? ".", text: params.text });
 				return { content: [{ type: "text", text: `Noted on ${note.target}.` }], details: { note } };
 			}
-			const { link } = await client.post("/api/knowledge/links", { sessionId: id, from: params.target ?? ".", to: params.to, label: params.label });
+			const { link } = await client.post<{ link: GraphLink }>("/api/knowledge/links", { sessionId: id, from: params.target ?? ".", to: params.to, label: params.label });
 			return { content: [{ type: "text", text: `Linked ${link.from} to ${link.to}.` }], details: { link } };
 		},
 	});
@@ -1007,10 +1054,10 @@ export default function piHub(pi: ExtensionAPI) {
 		description: "List the other coding agents currently connected to the pi hub (name, color, repo, branch, status, current task).",
 		parameters: Type.Object({}),
 		async execute() {
-			const { agents } = await client.get("/api/agents");
-			const others = agents.filter((a: any) => a.id !== id);
+			const { agents } = await client.get<{ agents: AgentInfo[] }>("/api/agents");
+			const others = agents.filter((a) => a.id !== id);
 			const text = others.length
-				? others.map((a: any) => `- ${a.name} [${a.color}] id=${a.id} ${a.repo ?? ""}@${a.branch ?? "?"} status=${a.status}${a.task ? ` task="${a.task}"` : ""}`).join("\n")
+				? others.map((a) => `- ${a.name} [${a.color}] id=${a.id} ${a.repo ?? ""}@${a.branch ?? "?"} status=${a.status}${a.task ? ` task="${a.task}"` : ""}`).join("\n")
 				: "No other agents are connected.";
 			return { content: [{ type: "text", text }], details: { agents: others } };
 		},
@@ -1026,7 +1073,7 @@ export default function piHub(pi: ExtensionAPI) {
 			body: Type.String({ description: "Message text" }),
 		}),
 		async execute(_toolCallId, params) {
-			const result = await client.post("/api/messages", { from: id, to: params.to, body: params.body });
+			const result = await client.post<{ to: string; toName?: string; delivered: boolean }>("/api/messages", { from: id, to: params.to, body: params.body });
 			const target = result.to === "human" ? "the human" : result.toName;
 			return { content: [{ type: "text", text: result.delivered ? `Delivered to ${target}.` : `Queued for ${target} (agent offline).` }], details: result };
 		},
@@ -1063,17 +1110,17 @@ export default function piHub(pi: ExtensionAPI) {
 				),
 			),
 		}),
-		async execute(_toolCallId, params): Promise<any> {
+		async execute(_toolCallId, params): Promise<AgentToolResult<Record<string, unknown>>> {
 			if (params.action === "list") {
-				const { tasks } = await client.get("/api/tasks");
+				const { tasks } = await client.get<{ tasks: Task[] }>("/api/tasks");
 				const text = tasks.length
-					? tasks.map((t: any) => `- ${t.id} [${t.status}] ${t.title}${t.owner ? ` owner=${t.owner}${t.owner === id ? " (you)" : ""}` : ""}${t.deps?.length ? ` deps=${t.deps.join(",")}` : ""}`).join("\n")
+					? tasks.map((t) => `- ${t.id} [${t.status}] ${t.title}${t.owner ? ` owner=${t.owner}${t.owner === id ? " (you)" : ""}` : ""}${t.deps?.length ? ` deps=${t.deps.join(",")}` : ""}`).join("\n")
 					: "No tasks.";
 				return { content: [{ type: "text", text }], details: { tasks } };
 			}
 			if (params.action === "create") {
 				if (!params.title) throw new Error("title is required");
-				const { task } = await client.post("/api/tasks", { title: params.title, description: params.description, deps: params.deps ?? [], createdBy: id });
+				const { task } = await client.post<{ task: Task }>("/api/tasks", { title: params.title, description: params.description, deps: params.deps ?? [], createdBy: id });
 				return { content: [{ type: "text", text: `Created ${task.id}.` }], details: { task } };
 			}
 			if (!params.id) throw new Error("id is required");
@@ -1084,7 +1131,7 @@ export default function piHub(pi: ExtensionAPI) {
 			if (params.learned?.length) fields.learned = params.learned;
 			if (params.links?.length) fields.links = params.links;
 			fields.sessionId = id;
-			const { task, knowledge } = await client.request("PATCH", `/api/tasks/${encodeURIComponent(params.id)}`, fields);
+			const { task, knowledge } = await client.request<{ task: Task; knowledge?: TaskKnowledge }>("PATCH", `/api/tasks/${encodeURIComponent(params.id)}`, fields);
 			return { content: [{ type: "text", text: taskUpdateText(task, knowledge) }], details: { task, knowledge } };
 		},
 	});

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { rebaseChange, restoreFormat } from "../extension/edits.ts";
-import { type Reconcile, type StagedDecision, type StagedEntry, StagedQueue } from "../extension/lookahead.ts";
+import type { ExtensionContext } from "@mariozechner/pi-coding-agent";
+import { type Reconcile, type ReconcileRequest, type StagedDecision, type StagedEntry, StagedQueue } from "../extension/lookahead.ts";
 
-const ctx = {} as any;
+const ctx = {} as ExtensionContext;
 const tick = async (check: () => boolean) => {
 	for (let i = 0; i < 200; i++) {
 		if (check()) return;
@@ -16,8 +17,8 @@ function harness(reconcile: () => Promise<Reconcile> = async () => ({ kind: "una
 	const disk = new Map<string, string>([["a.txt", "one\ntwo\n"], ["b.txt", "bee\n"]]);
 	const log: string[] = [];
 	const decide = new Map<string, (d: StagedDecision) => void>();
-	const revisions: any[] = [];
-	const reconciled: any[] = [];
+	const revisions: { id: string; content: string; oldContent: string; note: string }[] = [];
+	const reconciled: ReconcileRequest[] = [];
 	let count = 0;
 	const queue = new StagedQueue({
 		create: async (entry: StagedEntry) => {

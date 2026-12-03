@@ -29,16 +29,16 @@
     ]
   },
   "bin": {
-    "pi-hub": "./hub/server.mjs"
+    "pi-hub": "./hub/server.ts"
   },
   "scripts": {
-    "hub": "node hub/server.mjs",
-    "test": "node --test test/*.test.mjs test/*.test.ts",
+    "hub": "node hub/server.ts",
+    "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit -p .",
-    "smoke": "node scripts/cli-smoke.mjs"
+    "smoke": "node scripts/cli-smoke.ts"
   },
   "engines": {
-    "node": ">=20.6.0"
+    "node": ">=22.18.0"
   },
   "peerDependencies": {
     "@mariozechner/pi-coding-agent": "*",

@@ -4,10 +4,10 @@ import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 export default function (pi: ExtensionAPI) {
 	const faux = registerFauxProvider({ provider: "scripted", tokensPerSecond: 100000 });
 	faux.setResponses(
-		Array.from({ length: 10 }, () => (context: any) => {
+		Array.from({ length: 10 }, () => (context) => {
 			const last = context.messages.at(-1);
 			if (last?.role === "toolResult") {
-				const text = last.content.map((c: any) => c.text).join("\n");
+				const text = last.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
 				return fauxAssistantMessage(fauxText(`Tool result was: ${text}`));
 			}
 			return fauxAssistantMessage(fauxToolCall("edit", { path: "app.py", edits: [{ oldText: '"hi "', newText: '"hello "' }] }), { stopReason: "toolUse" });

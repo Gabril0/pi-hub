@@ -107,7 +107,7 @@ The Graph page maps the repositories your agents work in and explains how they c
 
 ## Install
 
-Requires **Node ≥ 20.6** and **pi** (`@mariozechner/pi-coding-agent`). There are no runtime dependencies to install: the hub is plain Node and the UI libraries are vendored.
+Requires **Node ≥ 22.18** and **pi** (`@mariozechner/pi-coding-agent`). There are no runtime dependencies to install and no build step: everything is strictly typed TypeScript that Node runs directly by stripping the types, the hub serves the dashboard's `.ts` files the same way, and the UI libraries are vendored.
 
 ```bash
 git clone https://github.com/Gabril0/pi-hub.git ~/.pi/agent/extensions/pi-hub
@@ -121,7 +121,7 @@ Or as a pi package in `~/.pi/agent/settings.json`:
 
 Start pi as usual. The first session starts the hub in the background on `127.0.0.1:4747`, and later sessions reuse it. Run **`/hub`** inside pi to open the dashboard. Your session's color shows in pi's footer (`● hub iris`).
 
-To try the UI without pi, run `node scripts/demo.mjs`. It starts a hub on `:4810` seeded with fake agents and prints the URL.
+To try the UI without pi, run `node scripts/demo.ts`. It starts a hub on `:4810` seeded with fake agents and prints the URL.
 
 ## How the review gate works
 
@@ -217,14 +217,15 @@ Everything else (notification kinds, auto-approve globs, summaries, PR polling, 
 npm install
 npm test               # unit + end-to-end tests (pi SDK + scripted model)
 npm run smoke          # real pi CLI through the review gate
-npm run typecheck
-node scripts/demo.mjs  # seeded hub on :4810 for UI work
+npm run typecheck      # tsc in strict mode over every file, no emit
+npm run hub            # node hub/server.ts
+node scripts/demo.ts   # seeded hub on :4810 for UI work
 ```
 
 ```
 extension/   pi extension: review gate, agent tools, hub client, side LLM calls
 hub/         local server: state, SSE, notifications, tests, PR polling, terminal control
-web/         dashboard (Preact + htm, no build step, vendored deps)
+web/         dashboard (Preact + htm, no build step, vendored deps; served as type-stripped TS)
 test/        node:test suites and the scripted model fixture
 scripts/     demo hub and CLI smoke test
 ```

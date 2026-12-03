@@ -3,15 +3,39 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:f
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HUB_VERSION } from "../hub/version.mjs";
+import type { HubConfig, Task } from "../hub/types.ts";
+import { HUB_VERSION } from "../hub/version.ts";
+import type { LineComment } from "./llm";
 
 export const HUB_DIR = process.env.PI_HUB_DIR || join(homedir(), ".pi", "agent", "hub");
 export const HUB_PORT = Number(process.env.PI_HUB_PORT || 4747);
 export const HUB_BASE = `http://127.0.0.1:${HUB_PORT}`;
 
-const SERVER_SCRIPT = fileURLToPath(new URL("../hub/server.mjs", import.meta.url));
+const SERVER_SCRIPT = fileURLToPath(new URL("../hub/server.ts", import.meta.url));
 
-export type ChannelMessage = { type: string; [key: string]: any };
+export type ChannelMessage =
+	| { type: "review_decision"; reviewId: string; decision: "approved" | "denied" | "cancelled"; comment?: string; lineComments?: LineComment[]; content?: string }
+	| { type: "review_ask" | "review_revise"; reviewId: string; text: string; lineComments?: LineComment[] }
+	| { type: "review_explain" | "changeset_explain"; id: string; reasons?: string[] }
+	| { type: "answer"; questionId: string; text?: string }
+	| { type: "user_message"; text: string; deliverAs?: "steer" | "followUp"; messageId?: string }
+	| { type: "agent_message"; from: string; fromName?: string; body: string }
+	| { type: "task_assigned"; task: Task }
+	| { type: "task_unblocked"; task: Task; unblockedBy: Task }
+	| { type: "abort" | "summarize" }
+	| { type: "trust"; mode?: "review" | "auto" }
+	| { type: "lookahead"; depth?: number }
+	| { type: "config"; config?: Partial<HubConfig> }
+	| { type: "review_feedback"; text: string }
+	| { type: "mode"; mode?: string }
+	| { type: "rename"; name: string }
+	| { type: "workspace_slot"; slot?: { ordinal: number; of: number } | null }
+	| { type: "model"; model?: string };
+
+function errorField(data: unknown): string | undefined {
+	if (typeof data !== "object" || data === null || !("error" in data)) return undefined;
+	return typeof data.error === "string" ? data.error : undefined;
+}
 
 function sleep(ms: number) {
 	return new Promise((r) => setTimeout(r, ms).unref?.());
@@ -29,15 +53,19 @@ export class HubClient {
 	private channelAbort: AbortController | undefined;
 	private stopped = false;
 	private versionChecked = false;
-	private queue: any[] = [];
+	private queue: Record<string, unknown>[] = [];
 	private flushTimer: NodeJS.Timeout | undefined;
 	connected = false;
 
-	constructor(
-		private readonly sessionId: string,
-		private readonly onMessage: (message: ChannelMessage) => void,
-		private readonly onReconnect: () => Promise<void>,
-	) {}
+	private readonly sessionId: string;
+	private readonly onMessage: (message: ChannelMessage) => void;
+	private readonly onReconnect: () => Promise<void>;
+
+	constructor(sessionId: string, onMessage: (message: ChannelMessage) => void, onReconnect: () => Promise<void>) {
+		this.sessionId = sessionId;
+		this.onMessage = onMessage;
+		this.onReconnect = onReconnect;
+	}
 
 	get base() {
 		return HUB_BASE;
@@ -107,7 +135,7 @@ export class HubClient {
 		return this.readyPromise;
 	}
 
-	async request<T = any>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+	async request<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
 		if (!(await this.ready())) throw new Error("pi hub unavailable");
 		const res = await fetch(`${HUB_BASE}${path}`, {
 			method,
@@ -115,16 +143,16 @@ export class HubClient {
 			body: body === undefined ? undefined : JSON.stringify(body),
 			signal,
 		});
-		const data = (await res.json().catch(() => ({}))) as any;
-		if (!res.ok) throw Object.assign(new Error(data?.error ?? `hub ${res.status}`), { status: res.status });
+		const data: unknown = await res.json().catch(() => ({}));
+		if (!res.ok) throw Object.assign(new Error(errorField(data) ?? `hub ${res.status}`), { status: res.status });
 		return data as T;
 	}
 
-	post<T = any>(path: string, body?: unknown, signal?: AbortSignal) {
+	post<T = unknown>(path: string, body?: unknown, signal?: AbortSignal) {
 		return this.request<T>("POST", path, body ?? {}, signal);
 	}
 
-	get<T = any>(path: string) {
+	get<T = unknown>(path: string) {
 		return this.request<T>("GET", path);
 	}
 
@@ -166,8 +194,11 @@ export class HubClient {
 				void this.flush();
 				const decoder = new TextDecoder();
 				let buffer = "";
-				for await (const chunk of res.body as any) {
-					buffer += decoder.decode(chunk, { stream: true });
+				const reader = res.body.getReader();
+				while (true) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					buffer += decoder.decode(value, { stream: true });
 					let index = buffer.indexOf("\n\n");
 					while (index !== -1) {
 						const frame = buffer.slice(0, index);
@@ -179,7 +210,7 @@ export class HubClient {
 							.join("\n");
 						if (data) {
 							try {
-								this.onMessage(JSON.parse(data));
+								this.onMessage(JSON.parse(data) as ChannelMessage);
 							} catch {}
 						}
 						index = buffer.indexOf("\n\n");

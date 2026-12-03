@@ -28,8 +28,7 @@ function recentConversation(ctx: ExtensionContext, maxChars = 24_000): string {
 	try {
 		const messages = ctx.sessionManager
 			.getBranch()
-			.filter((entry: any) => entry.type === "message")
-			.map((entry: any) => entry.message)
+			.flatMap((entry) => (entry.type === "message" ? [entry.message] : []))
 			.slice(-12);
 		const text = serializeConversation(convertToLlm(messages));
 		return text.length > maxChars ? text.slice(-maxChars) : text;
@@ -47,8 +46,7 @@ async function ask(ctx: ExtensionContext, systemPrompt: string, prompt: string, 
 	const response = await complete(model, { systemPrompt, messages: [userMessage] }, { apiKey: auth.apiKey, headers: auth.headers, signal });
 	if (response.stopReason === "error") throw new Error(response.errorMessage ?? "model error");
 	return response.content
-		.filter((c: any) => c.type === "text")
-		.map((c: any) => c.text)
+		.flatMap((c) => (c.type === "text" ? [c.text] : []))
 		.join("\n")
 		.trim();
 }

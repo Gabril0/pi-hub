@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type BriefRequest, loadKnowledgeBrief } from "../extension/knowledge-brief.ts";
-import { canonicalPath } from "../hub/paths.mjs";
+import { canonicalPath } from "../hub/paths.ts";
 
 const fast = { timeoutMs: 20, retryDelayMs: 1 };
 const note = { where: "src/a.ts", text: "remember this" };

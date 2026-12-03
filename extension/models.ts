@@ -4,8 +4,8 @@ export interface ModelLike {
 	name?: string;
 }
 
-export interface RegistryLike {
-	getAvailable(): ModelLike[];
+export interface RegistryLike<M extends ModelLike = ModelLike> {
+	getAvailable(): M[];
 }
 
 export interface ModelOption {
@@ -35,7 +35,7 @@ export function listModels(registry: RegistryLike, limit = 200): ModelOption[] {
 	}
 }
 
-export async function switchModel(registry: RegistryLike, current: ModelLike | undefined, wanted: string, setModel: (model: any) => Promise<boolean>): Promise<ModelSwitch> {
+export async function switchModel<M extends ModelLike>(registry: RegistryLike<M>, current: ModelLike | undefined, wanted: string, setModel: (model: M) => Promise<boolean>): Promise<ModelSwitch> {
 	if (!wanted || modelKey(current) === wanted) return { status: "unchanged" };
 	const model = registry.getAvailable().find((candidate) => modelKey(candidate) === wanted);
 	if (!model) return { status: "failed", message: `${wanted} is not available to this agent` };

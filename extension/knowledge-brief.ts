@@ -1,4 +1,4 @@
-import { canonicalPath } from "../hub/paths.mjs";
+import { canonicalPath } from "../hub/paths.ts";
 
 export interface KnowledgeBrief {
 	text: string;
@@ -38,8 +38,8 @@ export async function loadKnowledgeBrief(request: BriefRequest, path: string, re
 			return attempt(request, url, timeoutMs);
 		});
 		return { text: brief.text ?? "", notes: brief.notes ?? [], contracts: brief.contracts ?? [] };
-	} catch (error: any) {
-		report(`knowledge brief failed: ${error.message}`);
+	} catch (error) {
+		report(`knowledge brief failed: ${error instanceof Error ? error.message : String(error)}`);
 		return { text: "", notes: [] };
 	}
 }

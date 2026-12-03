@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { applyEdits, buildProposal, minimalEdits, resolveToolPath, rewriteInputForContent, unifiedDiff } from "../extension/edits.ts";
+import { type ToolInput, applyEdits, buildProposal, minimalEdits, normalizeEditInput, resolveToolPath, rewriteInputForContent, unifiedDiff } from "../extension/edits.ts";
 
 test("applyEdits handles multiple disjoint edits and rejects ambiguity", () => {
 	assert.equal(applyEdits("a\nb\nc\n", [{ oldText: "a", newText: "A" }, { oldText: "c", newText: "C" }]), "A\nb\nC\n");
@@ -14,12 +14,12 @@ test("applyEdits handles multiple disjoint edits and rejects ambiguity", () => {
 test("buildProposal normalizes CRLF and BOM, and rewrite keeps a valid edit", () => {
 	const dir = mkdtempSync(join(tmpdir(), "edits-"));
 	writeFileSync(join(dir, "f.txt"), "﻿one\r\ntwo\r\n");
-	const input: any = { path: "f.txt", edits: [{ oldText: "two", newText: "2" }] };
+	const input: ToolInput = { path: "f.txt", edits: [{ oldText: "two", newText: "2" }] };
 	const proposal = buildProposal("edit", input, dir)!;
 	assert.equal(proposal.oldContent, "one\ntwo\n");
 	assert.equal(proposal.newContent, "one\n2\n");
 	rewriteInputForContent(proposal, input, "ONE\n2\n");
-	assert.equal(applyEdits(proposal.editBase!, input.edits), "ONE\n2\n");
+	assert.equal(applyEdits(proposal.editBase!, normalizeEditInput(input)), "ONE\n2\n");
 	const write = buildProposal("write", { path: "new.txt", content: "hi" }, dir)!;
 	assert.equal(write.isNew, true);
 });

@@ -7,6 +7,21 @@ export interface TextEdit {
 	newText: string;
 }
 
+export interface ToolInput {
+	path?: unknown;
+	content?: unknown;
+	oldText?: unknown;
+	newText?: unknown;
+	edits?: unknown;
+	[key: string]: unknown;
+}
+
+function isTextEdit(value: unknown): value is TextEdit {
+	if (typeof value !== "object" || value === null) return false;
+	const { oldText, newText } = value as Partial<Record<keyof TextEdit, unknown>>;
+	return typeof oldText === "string" && typeof newText === "string";
+}
+
 export interface Proposal {
 	tool: "edit" | "write";
 	path: string;
@@ -73,8 +88,8 @@ export function applyEdits(content: string, edits: TextEdit[]): string | undefin
 	return out;
 }
 
-export function normalizeEditInput(input: any): TextEdit[] {
-	let edits = input?.edits;
+export function normalizeEditInput(input: ToolInput | undefined): TextEdit[] {
+	let edits: unknown = input?.edits;
 	if (typeof edits === "string") {
 		try {
 			edits = JSON.parse(edits);
@@ -82,15 +97,18 @@ export function normalizeEditInput(input: any): TextEdit[] {
 			edits = undefined;
 		}
 	}
-	const list: TextEdit[] = Array.isArray(edits) ? edits.filter((e) => typeof e?.oldText === "string" && typeof e?.newText === "string") : [];
-	if (typeof input?.oldText === "string" && typeof input?.newText === "string") list.push({ oldText: input.oldText, newText: input.newText });
+	const list: TextEdit[] = Array.isArray(edits) ? edits.filter(isTextEdit) : [];
+	const oldText = input?.oldText;
+	const newText = input?.newText;
+	if (typeof oldText === "string" && typeof newText === "string") list.push({ oldText, newText });
 	return list;
 }
 
-export function buildProposal(toolName: string, input: any, cwd: string): Proposal | undefined {
+export function buildProposal(toolName: string, input: ToolInput | undefined, cwd: string): Proposal | undefined {
 	if (toolName !== "edit" && toolName !== "write") return undefined;
-	if (typeof input?.path !== "string") return undefined;
-	const absPath = resolveToolPath(cwd, input.path);
+	const path = input?.path;
+	if (typeof path !== "string") return undefined;
+	const absPath = resolveToolPath(cwd, path);
 	const exists = existsSync(absPath);
 	let raw = "";
 	if (exists) {
@@ -101,8 +119,9 @@ export function buildProposal(toolName: string, input: any, cwd: string): Propos
 		}
 	}
 	if (toolName === "write") {
-		if (typeof input.content !== "string") return undefined;
-		return { tool: "write", path: input.path, absPath, isNew: !exists, oldContent: raw, newContent: input.content, rawBefore: exists ? raw : null };
+		const content = input?.content;
+		if (typeof content !== "string") return undefined;
+		return { tool: "write", path, absPath, isNew: !exists, oldContent: raw, newContent: content, rawBefore: exists ? raw : null };
 	}
 	const edits = normalizeEditInput(input);
 	if (!exists || !edits.length) return undefined;
@@ -111,7 +130,7 @@ export function buildProposal(toolName: string, input: any, cwd: string): Propos
 	if (newContent === undefined) {
 		return {
 			tool: "edit",
-			path: input.path,
+			path,
 			absPath,
 			isNew: false,
 			oldContent: edits.map((e) => normalizeToLF(e.oldText)).join("\n⋯\n"),
@@ -120,7 +139,7 @@ export function buildProposal(toolName: string, input: any, cwd: string): Propos
 			rawBefore: raw,
 		};
 	}
-	return { tool: "edit", path: input.path, absPath, isNew: false, oldContent: editBase, newContent, editBase, rawBefore: raw };
+	return { tool: "edit", path, absPath, isNew: false, oldContent: editBase, newContent, editBase, rawBefore: raw };
 }
 
 export function changedSinceProposal(proposal: Proposal): boolean {
@@ -133,7 +152,7 @@ export function changedSinceProposal(proposal: Proposal): boolean {
 	return current !== proposal.rawBefore;
 }
 
-export function rewriteInputForContent(proposal: Proposal, input: any, content: string): void {
+export function rewriteInputForContent(proposal: Proposal, input: ToolInput, content: string): void {
 	if (proposal.tool === "write") {
 		input.content = content;
 		return;
