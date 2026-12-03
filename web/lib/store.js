@@ -1,4 +1,5 @@
-import { useEffect, useState } from "../vendor/preact-htm.js";
+import { useEffect, useRef, useState } from "../vendor/preact-htm.js";
+import { liveUpdate } from "./motion.js";
 
 const COLLECTIONS = ["sessions", "reviews", "changesets", "inbox", "tasks", "testRuns", "prs", "results", "messages", "repos", "notes", "graphLinks"];
 
@@ -15,15 +16,28 @@ const state = {
 const listeners = new Set();
 const inboxListeners = new Set();
 const toastListeners = new Set();
+const ALWAYS = ["sessions", "meta"];
+const META = new Set(["connected", "loaded", "config", "hub", "authError", "version"]);
 let notifyTimer = null;
+let pendingKeys = new Set();
+let tracker = null;
 
-function changed() {
+function changed(key = "meta") {
 	state.version++;
+	pendingKeys.add(key);
 	if (notifyTimer) return;
 	notifyTimer = requestAnimationFrame(() => {
 		notifyTimer = null;
-		for (const listener of listeners) listener(state.version);
+		const keys = pendingKeys;
+		pendingKeys = new Set();
+		liveUpdate(() => {
+			for (const listener of listeners) listener(keys);
+		});
 	});
+}
+
+function track(key) {
+	if (tracker && typeof key === "string") tracker.add(META.has(key) ? "meta" : key);
 }
 
 export function getState() {
@@ -31,13 +45,32 @@ export function getState() {
 }
 
 export function useStore() {
-	const [, setVersion] = useState(state.version);
+	const [, setVersion] = useState(0);
+	const ref = useRef(null);
+	if (!ref.current) {
+		const keys = new Set(ALWAYS);
+		const proxy = new Proxy(state, {
+			get(target, prop) {
+				if (typeof prop === "string") keys.add(META.has(prop) ? "meta" : prop);
+				return target[prop];
+			},
+		});
+		ref.current = { keys, proxy };
+	}
+	tracker = ref.current.keys;
 	useEffect(() => {
-		const listener = (v) => setVersion(v);
+		const listener = (changedKeys) => {
+			for (const key of changedKeys) {
+				if (key === "meta" || ref.current.keys.has(key)) {
+					setVersion((v) => v + 1);
+					return;
+				}
+			}
+		};
 		listeners.add(listener);
 		return () => listeners.delete(listener);
 	}, []);
-	return state;
+	return ref.current.proxy;
 }
 
 export function onInboxItem(listener) {
@@ -98,7 +131,8 @@ async function loadSnapshot() {
 	state.config = snapshot.config;
 	state.hub = snapshot.hub;
 	state.loaded = true;
-	changed();
+	for (const name of COLLECTIONS) changed(name);
+	changed("meta");
 }
 
 function apply(message) {
@@ -106,21 +140,44 @@ function apply(message) {
 		const isNew = !state[message.coll].has(message.item.id);
 		state[message.coll].set(message.item.id, message.item);
 		if (message.coll === "inbox" && isNew && !message.item.resolved) for (const listener of inboxListeners) listener(message.item);
+		changed(message.coll);
+	} else if (message.t === "patch") {
+		const current = state[message.coll].get(message.id);
+		if (!current) return;
+		const next = { ...current, ...message.fields };
+		for (const key of message.unset ?? []) delete next[key];
+		state[message.coll].set(message.id, next);
+		changed(message.coll);
 	} else if (message.t === "remove") {
 		state[message.coll].delete(message.id);
+		changed(message.coll);
 	} else if (message.t === "config") {
 		state.config = message.config;
+		changed("meta");
 	} else if (message.t === "event") {
 		const list = state.events.get(message.sessionId);
-		if (list) list.push(message.event);
+		if (!list) return;
+		list.push(message.event);
+		changed("events");
 	}
-	changed();
 }
 
 export async function loadEvents(sessionId) {
 	const { events } = await api("GET", `/api/sessions/${encodeURIComponent(sessionId)}/events?limit=400`);
 	state.events.set(sessionId, events);
-	changed();
+	changed("events");
+}
+
+const details = new Map();
+
+export async function loadTestRun(id) {
+	const cached = details.get(id);
+	const run = state.testRuns.get(id);
+	if (cached && run && cached.updatedAt === run.updatedAt) return cached;
+	const { run: full } = await api("GET", `/api/tests/${encodeURIComponent(id)}`);
+	details.set(id, full);
+	if (details.size > 30) details.delete(details.keys().next().value);
+	return full;
 }
 
 export function connect() {
@@ -162,18 +219,26 @@ export function allSessions() {
 	return [...state.sessions.values()];
 }
 
+export function readCollection(name) {
+	track(name);
+	return state[name];
+}
+
 export function sorted(map, key = "createdAt", desc = true) {
 	return [...map.values()].sort((a, b) => (desc ? (b[key] ?? 0) - (a[key] ?? 0) : (a[key] ?? 0) - (b[key] ?? 0)));
 }
 
 export function pendingReviews() {
+	track("reviews");
 	return sorted(state.reviews, "createdAt", false).filter((r) => r.status === "pending" || r.status === "thinking");
 }
 
 export function openChangesets() {
+	track("changesets");
 	return sorted(state.changesets, "createdAt", false).filter((c) => c.status === "open");
 }
 
 export function openInbox() {
+	track("inbox");
 	return sorted(state.inbox).filter((i) => !i.resolved);
 }

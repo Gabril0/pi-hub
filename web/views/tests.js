@@ -1,5 +1,5 @@
 import { html, useEffect, useMemo, useState } from "../vendor/preact-htm.js";
-import { api, sessionOf, sorted, useStore } from "../lib/store.js";
+import { api, loadTestRun, sessionOf, sorted, useStore } from "../lib/store.js";
 import { Chevron, Stat, Empty, Modal, SessionChip, Status, colorOf, duration, navigate, sessionName, timeAgo, useTick } from "../lib/util.js";
 
 const SEPARATORS = ["::", " › ", "/"];
@@ -160,7 +160,23 @@ function NameList({ title, names, tone, empty }) {
 	</div>`;
 }
 
-function RunDetail({ run, history }) {
+function useRunDetail(run) {
+	const [detail, setDetail] = useState(null);
+	useEffect(() => {
+		if (run.status === "running") return;
+		let live = true;
+		loadTestRun(run.id)
+			.then((full) => live && setDetail(full))
+			.catch(() => {});
+		return () => {
+			live = false;
+		};
+	}, [run.id, run.updatedAt, run.status]);
+	return detail && detail.id === run.id && run.status !== "running" ? { ...run, tests: detail.tests, outputTail: detail.outputTail } : run;
+}
+
+function RunDetail({ run: summaryRun, history }) {
+	const run = useRunDetail(summaryRun);
 	const [showRaw, setShowRaw] = useState(run.status === "running");
 	const [busy, setBusy] = useState(false);
 	const tree = useMemo(() => buildTree(run.tests), [run.tests]);
@@ -222,7 +238,7 @@ function RunDetail({ run, history }) {
 		<div class="card">
 			<div class="row" style="margin-bottom:10px">
 				<h3 style="font-size:15px">Tests</h3>
-				<span class="tiny faint">${run.tests?.length ?? 0} parsed</span>
+				<span class="tiny faint">${run.tests?.length ?? run.testCount ?? 0} parsed</span>
 			</div>
 			${tree.length
 				? html`<div class="col" style="gap:6px">${tree.map((group) => html`<${TestGroup} key=${`${run.id}:${group.name}`} group=${group} />`)}</div>`

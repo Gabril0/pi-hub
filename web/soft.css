@@ -65,23 +65,6 @@
 	box-shadow: 0 0 6px color-mix(in srgb, var(--led) 55%, transparent);
 }
 
-.btn,
-.chip,
-.nav-item,
-.list-row,
-.legend-chip,
-.send-btn,
-.connection,
-.graph-result,
-.pill-btn,
-.explain-toggle,
-.segmented button,
-.gap-btns button,
-.block-toggle,
-.changes-head,
-.test-group-head {
-	background-image: radial-gradient(90px circle at var(--lx, 50%) var(--ly, 50%), rgb(255 255 255 / calc(var(--h) * 0.035 + var(--p) * 0.05)), transparent 72%) !important;
-}
 
 .rail::before,
 .rail::after {
@@ -123,11 +106,22 @@
 .inbox-item,
 .agent-card,
 .pr-card,
-.task-card,
+.task-card {
+	box-shadow: var(--sc-raised);
+}
+.inbox-item:hover,
+.agent-card:hover,
+.pr-card:hover,
 .task-card:hover {
-	box-shadow:
-		calc(-2.4px - var(--h) * 1px) calc(-2.4px - var(--h) * 1px) calc(9px + var(--h) * 4px) var(--sc-hi),
-		calc(2.8px + var(--h) * 2.2px) calc(2.8px + var(--h) * 3.4px) calc(10px + var(--h) * 9px) var(--sc-lo);
+	box-shadow: var(--sc-floating);
+}
+.card.inbox-item,
+.card.agent-card,
+.card.pr-card,
+.card.task-card {
+	transition:
+		box-shadow 0.2s ease,
+		background-color var(--tint);
 }
 .accent-bar {
 	top: 14px;
@@ -170,14 +164,14 @@
 .btn.primary {
 	color: #fff;
 	background-color: var(--accent-deep);
-	background-image: radial-gradient(90px circle at var(--lx, 50%) var(--ly, 50%), rgb(255 255 255 / calc(var(--h) * 0.05 + var(--p) * 0.06)), transparent 72%), linear-gradient(145deg, #5f9cff, var(--accent-deep)) !important;
+	background-image: linear-gradient(145deg, #5f9cff, var(--accent-deep)) !important;
 	box-shadow:
 		1.6px 1.6px 6px var(--sc-lo),
 		0 4px 14px -6px rgba(59, 130, 246, 0.45),
 		inset 2px 2px 6px rgb(0 0 0 / calc(0.3 * var(--p)));
 }
 .btn.primary:hover:not(:disabled) {
-	background-image: radial-gradient(90px circle at var(--lx, 50%) var(--ly, 50%), rgb(255 255 255 / calc(var(--h) * 0.05 + var(--p) * 0.06)), transparent 72%), linear-gradient(145deg, #6ca5ff, #2f73ee) !important;
+	background-image: linear-gradient(145deg, #6ca5ff, #2f73ee) !important;
 }
 .btn.primary:active:not(:disabled) {
 	background-image: linear-gradient(145deg, var(--accent-deep), #4f8ef5) !important;
@@ -186,14 +180,14 @@
 .btn.ok {
 	color: #fff;
 	background-color: #23863a;
-	background-image: radial-gradient(90px circle at var(--lx, 50%) var(--ly, 50%), rgb(255 255 255 / calc(var(--h) * 0.05 + var(--p) * 0.06)), transparent 72%), linear-gradient(145deg, #45c25a, #23863a) !important;
+	background-image: linear-gradient(145deg, #45c25a, #23863a) !important;
 	box-shadow:
 		1.6px 1.6px 6px var(--sc-lo),
 		0 4px 14px -6px rgba(63, 185, 80, 0.4),
 		inset 2px 2px 6px rgb(0 0 0 / calc(0.3 * var(--p)));
 }
 .btn.ok:hover:not(:disabled) {
-	background-image: radial-gradient(90px circle at var(--lx, 50%) var(--ly, 50%), rgb(255 255 255 / calc(var(--h) * 0.05 + var(--p) * 0.06)), transparent 72%), linear-gradient(145deg, #4fcd63, #278f40) !important;
+	background-image: linear-gradient(145deg, #4fcd63, #278f40) !important;
 }
 .btn.ok:active:not(:disabled) {
 	background-image: linear-gradient(145deg, #23863a, #3cb050) !important;
@@ -467,4 +461,48 @@ button.pr-badge:not(:disabled):hover .pr-badge-v {
 }
 .pr-task-group {
 	border-top: none;
+}
+.list-row:has(> .accent-bar) {
+	padding-left: 20px;
+}
+.list-row > .accent-bar {
+	top: 10px;
+	bottom: 10px;
+	left: 7px;
+}
+.led:not(.on),
+.mono-badge.pulse,
+.dot.pulse,
+.review-badge .dot,
+.status.working::before,
+.status.running::before,
+.status.thinking::before,
+.waiting-dot,
+.typing span {
+	will-change: opacity;
+}
+.spinner {
+	will-change: transform;
+}
+.orb::after {
+	rotate: none;
+	will-change: transform;
+	animation-name: orbit-turn;
+}
+@keyframes orbit-turn {
+	to {
+		transform: rotate(360deg);
+	}
+}
+.meter > span::after,
+.shimmer::after {
+	translate: none;
+	transform: translateX(-100%);
+	will-change: transform;
+	animation-name: sweep-across;
+}
+@keyframes sweep-across {
+	to {
+		transform: translateX(100%);
+	}
 }

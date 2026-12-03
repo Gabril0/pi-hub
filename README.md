@@ -187,6 +187,12 @@ sequenceDiagram
 
 Everything else (notification kinds, auto-approve globs, summaries, PR polling, the command used to spawn agents) lives in **Settings** and is saved to `~/.pi/agent/hub/config.json`.
 
+**How the hub stays light.**
+- State lives in `state.d/`: one file per collection, rewritten only when that collection changes. Each agent has an append-only event log, compacted when it grows. File contents, original copies and test output go to content-addressed blobs, which are stored once and cleaned up on start. An old single `state.json` is migrated automatically.
+- The dashboard gets a slim snapshot (no file contents, no test lists, no agent-to-agent messages) and then field-level patches. Busy agent fields like activity time and cost are sent at most once a second per agent. Screens fetch details such as a test run's full list when you open them.
+- Each screen redraws only when the collections it reads change. Layout animations run when you navigate or act, not on background updates.
+- Sandbox tests reuse one worktree per repository, run at low CPU priority, test only each agent's newest pending change (its result covers the older ones), cancel runs that a newer change or your decision made pointless, and are capped at one at a time by default (**Settings → Sandbox test runs at once**). **Only run the tests next to the changed files** is an opt-in that narrows `vitest`, `jest`, `pytest`, `node --test` and single-module `cargo test` runs.
+
 **Security.**
 - The hub only listens on `127.0.0.1`, rejects unexpected `Host` headers (DNS rebinding) and rejects state-changing requests from other origins.
 - There are two tokens:
@@ -198,7 +204,7 @@ Everything else (notification kinds, auto-approve globs, summaries, PR polling, 
 ## Status
 
 - ✅ **Real pi CLI:** `npm run smoke` drives the actual `pi` binary with the extension and a scripted model. The edit is held, approved through the hub, then applied.
-- ✅ **116 automated tests:** approve, partial approve, deny with line comments, approval notes reaching the agent, stale-file guard, ask, revise in place, chat edits that make a new version without deciding, the one-diff-ahead buffer, trust mode, hub restart mid-review, bash changesets with revert, checkpoint mode, PR link watching, workspace slots, process discovery parsing, the knowledge graph at every zoom level, task knowledge and user-drawn links, model switching, sandbox test evidence, review risk and locks, the done gate, adaptive buffering, stuck and budget alerts, stale notes, change diagrams, agent-token permission limits, pull request ages, attention reasons, filters and task grouping, test parsers, security checks.
+- ✅ **122 automated tests:** approve, partial approve, deny with line comments, approval notes reaching the agent, stale-file guard, ask, revise in place, chat edits that make a new version without deciding, the one-diff-ahead buffer, trust mode, hub restart mid-review, bash changesets with revert, checkpoint mode, PR link watching, workspace slots, process discovery parsing, the knowledge graph at every zoom level, task knowledge and user-drawn links, model switching, sandbox test evidence with worktree reuse, cancellation and coverage, focused test commands, split state storage with blobs and migration, field patches, review risk and locks, the done gate, adaptive buffering, stuck and budget alerts, stale notes, change diagrams, agent-token permission limits, pull request ages, attention reasons, filters and task grouping, test parsers, security checks.
 - ⚠️ **Not yet battle-tested** with long real-world sessions on every platform. Bug reports are welcome.
 - **Known limits:**
   - Changes made through `bash` are reviewed after the command runs (as a revertable changeset), not blocked before it. Outside a git repository they are not tracked.

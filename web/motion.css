@@ -47,7 +47,6 @@
 .block-toggle,
 .changes-head,
 .test-group-head {
-	background-image: radial-gradient(90px circle at var(--lx, 50%) var(--ly, 50%), rgb(255 255 255 / calc(var(--h) * 0.09 + var(--p) * 0.14)), transparent 72%) !important;
 	transition:
 		background-color var(--tint),
 		color var(--tint),
@@ -58,18 +57,7 @@
 .card:not(.diff-card, .graph-card, .modal, .negotiate, .graph-inspector, .toast),
 .stat,
 .well {
-	background-image: radial-gradient(300px circle at var(--lx, 50%) var(--ly, 50%), color-mix(in srgb, var(--c, var(--accent)) calc(var(--h) * 9%), transparent), transparent 72%);
-	transition:
-		background-color var(--tint),
-		box-shadow var(--tint);
-}
-.inbox-item,
-.agent-card,
-.pr-card,
-.task-card {
-	box-shadow:
-		inset 0 0 0 1px color-mix(in srgb, var(--border-hi) calc(var(--h) * 100%), var(--border)),
-		0 calc(var(--h) * 10px) calc(var(--h) * 24px) -14px rgba(0, 0, 0, 0.75);
+	transition: background-color var(--tint);
 }
 
 .accent-bar {
@@ -327,6 +315,7 @@ tr.block-focus > td:first-child {
 	transition: opacity 0.2s var(--ease-out);
 }
 .gedge-flow {
+	animation-play-state: paused;
 	fill: none;
 	stroke: var(--edge);
 	stroke-width: 2.4;
@@ -340,6 +329,7 @@ tr.block-focus > td:first-child {
 .gedge:hover .gedge-flow,
 .gedge.selected .gedge-flow {
 	opacity: 1;
+	animation-play-state: running;
 }
 @keyframes edge-flow {
 	to {

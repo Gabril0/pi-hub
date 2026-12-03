@@ -206,3 +206,21 @@ test("sent-back changesets reach the agent and turn changesets run the tests", a
 	assert.match(sent.text, /split this into two functions/);
 	assert.match(sent.text, /math\.mjs:1: name it sum/);
 });
+
+test("only an agent's newest change is tested, and its result covers the older ones in the same run", async () => {
+	const repo = gitRepo();
+	await agent("POST", "/api/sessions/register", { id: "n1", cwd: repo, repoRoot: repo, isGitRepo: true });
+	await channel("n1");
+	await agent("POST", "/api/tests/ingest", { sessionId: "n1", cwd: repo, command: "node --test math.test.mjs", output: tapPass, exitCode: 0 });
+	const propose = async (path, content) => (await agent("POST", "/api/reviews", { sessionId: "n1", tool: "write", path, absPath: join(repo, path), oldContent: "", newContent: content, isNew: path !== "math.mjs" })).body.id;
+	const first = await propose("notes.txt", "first\n");
+	const second = await propose("math.mjs", "export const add = (a, b) => b + a;\n");
+	assert.equal(hub.store.get("reviews", first).evidence.status, "covered");
+	assert.equal(hub.store.get("reviews", first).evidence.coveredBy, second);
+	await waitFor(() => hub.store.get("reviews", second)?.evidence?.status === "passed", "newest evidence");
+	const older = await waitFor(() => hub.store.get("reviews", first)?.evidence?.status === "passed" && hub.store.get("reviews", first).evidence, "older covered evidence");
+	assert.equal(older.coveredBy, second);
+	assert.equal(hub.store.all("testRuns").filter((run) => run.source === "sandbox" && run.sessionId === "n1").length, 1);
+	await human("POST", `/api/reviews/${second}/decision`, { decision: "deny" });
+	await human("POST", `/api/reviews/${first}/decision`, { decision: "deny" });
+});

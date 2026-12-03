@@ -13,11 +13,11 @@ import { changeComplexity, cleanMermaid } from "./change-diagram.mjs";
 import { createKnowledge } from "./knowledge.mjs";
 import { ROOT_ID } from "./knowledge-graph.mjs";
 import { createNotifier } from "./notify.mjs";
-import { Store, newId, publicView } from "./store.mjs";
+import { HIDDEN, Store, newId, publicView } from "./store.mjs";
 import { createWorktree, focusSession, openBrowser, spawnAgent } from "./terminal.mjs";
 import { compareRuns, defaultTestCommand, flakyTests, parseTestOutput, stripAnsi } from "./test-parsers.mjs";
 import { cleanEnv, runInSandbox } from "./sandbox.mjs";
-import { approvalStats, bufferDepth, doneGate, earnsTrust, needsYou, repeatedFailure, reviewRisk, sandboxOverlay, trustActive } from "./workflow.mjs";
+import { approvalStats, bufferDepth, doneGate, earnsTrust, needsYou, repeatedFailure, reviewRisk, sandboxOverlay, trustActive, newestPending, focusCommand } from "./workflow.mjs";
 
 import { HUB_VERSION } from "./version.mjs";
 export { HUB_VERSION };
@@ -171,9 +171,35 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		if (["pending", "thinking", "buffered"].includes(review.status)) store.patch("reviews", review.id, { status: "stale" });
 	}
 
-	store.subscribe((message) => {
+	const NOISY = new Set(["lastActivity", "usage", "usageByModel", "lastTool", "turns", "runTurns", "updatedAt"]);
+	const heldPatches = new Map();
+	let heldTimer = null;
+
+	function toBrowsers(message) {
+		if (!browsers.size || HIDDEN.has(message.coll)) return;
 		const payload = `data: ${JSON.stringify(message)}\n\n`;
 		for (const res of browsers) res.write(payload);
+	}
+
+	function releaseHeld(id) {
+		const held = heldPatches.get(id);
+		if (!held) return;
+		heldPatches.delete(id);
+		toBrowsers({ t: "patch", coll: "sessions", id, fields: held });
+	}
+
+	store.subscribe((message) => {
+		if (message.coll === "sessions" && message.t === "patch" && !message.unset && Object.keys(message.fields).every((key) => NOISY.has(key))) {
+			heldPatches.set(message.id, { ...heldPatches.get(message.id), ...message.fields });
+			heldTimer ??= setTimeout(() => {
+				heldTimer = null;
+				for (const id of [...heldPatches.keys()]) releaseHeld(id);
+			}, 1000);
+			return;
+		}
+		if (message.coll === "sessions" && message.id) releaseHeld(message.id);
+		if (message.coll === "sessions" && message.item) releaseHeld(message.item.id);
+		toBrowsers(message);
 	});
 
 	function sendToSession(sessionId, message) {
@@ -297,6 +323,8 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 	}
 
 	const sandboxes = new Map();
+	const LIVE = ["pending", "thinking", "buffered"];
+	let sandboxesRunning = 0;
 
 	function evidencePlan(session) {
 		const last = session?.lastTest?.id ? store.get("testRuns", session.lastTest.id) : undefined;
@@ -307,10 +335,21 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 		return command ? { command, cwd: root } : undefined;
 	}
 
+	function sandboxSlot(repoRoot) {
+		const slot = sandboxes.get(repoRoot) ?? { running: undefined, queue: new Map() };
+		sandboxes.set(repoRoot, slot);
+		return slot;
+	}
+
+	function coverBy(older, newest) {
+		if (older.id === newest.id || !LIVE.includes(older.status)) return;
+		store.patch("reviews", older.id, { evidence: { status: "covered", coveredBy: newest.id, command: newest.evidence?.command, revision: older.revisions.length } });
+	}
+
 	function scheduleEvidence(reviewId) {
 		if (config.review?.testEvidence === false) return;
 		const review = store.get("reviews", reviewId);
-		if (!review || review.snippetOnly || !["pending", "thinking", "buffered"].includes(review.status)) return;
+		if (!review || review.snippetOnly || !LIVE.includes(review.status)) return;
 		const session = store.get("sessions", review.sessionId);
 		const repoRoot = session?.repoRoot;
 		if (!session?.isGitRepo || !repoRoot || !existsSync(repoRoot)) return;
@@ -319,53 +358,95 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 			store.patch("reviews", reviewId, { evidence: { status: "skipped", reason: "no test command is known for this repository yet" } });
 			return;
 		}
-		store.patch("reviews", reviewId, { evidence: { status: "queued", command: plan.command, revision: review.revisions.length } });
-		const slot = sandboxes.get(repoRoot) ?? { running: false, queue: new Map() };
-		slot.queue.delete(reviewId);
-		slot.queue.set(reviewId, plan);
-		sandboxes.set(repoRoot, slot);
-		void drainSandbox(repoRoot);
+		const target = newestPending(store.all("reviews"), review.sessionId) ?? review;
+		const slot = sandboxSlot(repoRoot);
+		for (const [queuedId, queued] of slot.queue) {
+			if (queued.sessionId !== review.sessionId) continue;
+			slot.queue.delete(queuedId);
+		}
+		if (slot.running?.sessionId === review.sessionId) slot.running.controller.abort();
+		store.patch("reviews", target.id, { evidence: { status: "queued", command: plan.command, revision: target.revisions.length } });
+		for (const older of store.all("reviews")) if (older.sessionId === review.sessionId && older.createdAt <= target.createdAt) coverBy(older, store.get("reviews", target.id));
+		slot.queue.set(target.id, { ...plan, sessionId: review.sessionId });
+		drainSandboxes();
 	}
 
-	async function drainSandbox(repoRoot) {
-		const slot = sandboxes.get(repoRoot);
-		if (!slot || slot.running || closing) return;
-		const next = slot.queue.entries().next().value;
-		if (!next) return;
-		const [reviewId, plan] = next;
-		slot.queue.delete(reviewId);
-		slot.running = true;
-		try {
-			await produceEvidence(reviewId, repoRoot, plan);
-		} catch (error) {
-			log(`evidence ${reviewId}: ${error.message}`);
-			if (store.get("reviews", reviewId)) store.patch("reviews", reviewId, { evidence: { status: "error", error: error.message } });
-		} finally {
-			slot.running = false;
-			void drainSandbox(repoRoot);
+	function settleEvidence(reviewId) {
+		const review = store.get("reviews", reviewId);
+		if (!review) return;
+		for (const slot of sandboxes.values()) {
+			slot.queue.delete(reviewId);
+			if (slot.running?.reviewId === reviewId) slot.running.controller.abort();
+		}
+		const remaining = store.all("reviews").filter((item) => item.id !== reviewId && item.sessionId === review.sessionId && LIVE.includes(item.status));
+		const waiting = remaining.some((item) => item.evidence?.status === "covered");
+		const active = remaining.some((item) => ["queued", "running"].includes(item.evidence?.status));
+		if (waiting && !active) scheduleEvidence(remaining[0].id);
+	}
+
+	function drainSandboxes() {
+		const limit = Math.max(1, Number(config.review?.testConcurrency) || 1);
+		for (const [repoRoot, slot] of sandboxes) {
+			if (closing || sandboxesRunning >= limit) return;
+			if (slot.running || !slot.queue.size) continue;
+			const [reviewId, plan] = slot.queue.entries().next().value;
+			slot.queue.delete(reviewId);
+			const controller = new AbortController();
+			slot.running = { reviewId, sessionId: plan.sessionId, controller };
+			sandboxesRunning++;
+			produceEvidence(reviewId, repoRoot, plan, controller.signal)
+				.catch((error) => {
+					log(`evidence ${reviewId}: ${error.message}`);
+					if (store.get("reviews", reviewId)) store.patch("reviews", reviewId, { evidence: { status: "error", error: error.message } });
+				})
+				.finally(() => {
+					slot.running = undefined;
+					sandboxesRunning--;
+					drainSandboxes();
+				});
 		}
 	}
 
-	async function produceEvidence(reviewId, repoRoot, plan) {
+	function focusedPlan(review, plan, repoRoot) {
+		if (!config.review?.focusedTests) return undefined;
+		const changed = sandboxOverlay(store.all("reviews"), review).map((file) => relative(repoRoot, file.absPath).replace(/\\/g, "/")).filter((rel) => rel && !rel.startsWith(".."));
+		return focusCommand(plan.command, changed, (rel) => existsSync(join(repoRoot, rel)));
+	}
+
+	function spreadEvidence(newest, evidence) {
+		for (const older of store.all("reviews")) {
+			if (older.id === newest.id || older.evidence?.status !== "covered" || older.evidence.coveredBy !== newest.id || !LIVE.includes(older.status)) continue;
+			const next = evidence.status === "passed" ? { ...evidence, coveredBy: newest.id, revision: older.revisions.length } : { status: "skipped", reason: "it was tested together with a newer change from this agent, and that run failed", coveredBy: newest.id, testRunId: evidence.testRunId };
+			store.patch("reviews", older.id, { evidence: next });
+			updateRisk(older.id);
+			maybeEarnTrust(older.id);
+		}
+	}
+
+	async function produceEvidence(reviewId, repoRoot, plan, signal) {
 		const review = store.get("reviews", reviewId);
-		if (!review || !["pending", "thinking", "buffered"].includes(review.status)) return;
+		if (!review || !LIVE.includes(review.status)) return;
 		const revision = review.revisions.length;
 		const startedAt = Date.now();
-		store.patch("reviews", reviewId, { evidence: { status: "running", command: plan.command, revision, at: startedAt } });
-		const result = await runInSandbox({ repoRoot, cwd: plan.cwd, files: sandboxOverlay(store.all("reviews"), review), command: plan.command, timeoutMs: Math.max(10, Number(config.review?.testTimeoutSeconds) || 300) * 1000 });
+		const focused = focusedPlan(review, plan, repoRoot);
+		const command = focused?.command ?? plan.command;
+		store.patch("reviews", reviewId, { evidence: { status: "running", command, revision, at: startedAt, ...(focused ? { scope: "focused", focus: focused.focus } : {}) } });
+		const result = await runInSandbox({ repoRoot, cwd: plan.cwd, files: sandboxOverlay(store.all("reviews"), review), command, signal, timeoutMs: Math.max(10, Number(config.review?.testTimeoutSeconds) || 300) * 1000 });
 		const fresh = store.get("reviews", reviewId);
-		if (closing || !fresh) return;
+		if (closing || !fresh || result.cancelled) return;
 		if (result.error) {
-			store.patch("reviews", reviewId, { evidence: { status: "error", command: plan.command, error: result.error, revision } });
+			store.patch("reviews", reviewId, { evidence: { status: "error", command, error: result.error, revision } });
 			return;
 		}
 		const id = newId("tr");
-		store.upsert("testRuns", { id, sessionId: review.sessionId, cwd: plan.cwd, command: plan.command, source: "sandbox", status: "running", startedAt, createdAt: startedAt, reviewId, ...(review.taskId ? { taskId: review.taskId } : {}) });
-		const run = finishTestRun(id, { command: plan.command, output: result.output, exitCode: result.exitCode, sessionId: review.sessionId, cwd: plan.cwd, startedAt, source: "sandbox" });
+		store.upsert("testRuns", { id, sessionId: review.sessionId, cwd: plan.cwd, command, source: "sandbox", status: "running", startedAt, createdAt: startedAt, reviewId, ...(review.taskId ? { taskId: review.taskId } : {}) });
+		const run = finishTestRun(id, { command, output: result.output, exitCode: result.exitCode, sessionId: review.sessionId, cwd: plan.cwd, startedAt, source: "sandbox" });
 		if (fresh.revisions.length !== revision) return;
-		store.patch("reviews", reviewId, { evidence: { status: run.status === "passed" ? "passed" : "failed", command: plan.command, summary: run.summary, newFailures: run.newFailures, testRunId: id, revision, timedOut: result.timedOut, at: Date.now() } });
+		const evidence = { status: run.status === "passed" ? "passed" : "failed", command, summary: run.summary, newFailures: run.newFailures, testRunId: id, revision, timedOut: result.timedOut, at: Date.now(), ...(focused ? { scope: "focused", focus: focused.focus } : {}) };
+		store.patch("reviews", reviewId, { evidence });
 		updateRisk(reviewId);
 		maybeEarnTrust(reviewId);
+		spreadEvidence(fresh, evidence);
 	}
 
 	function maybeEarnTrust(reviewId) {
@@ -690,6 +771,7 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 			partial: decision === "approved" && content !== latest,
 		});
 		resolveInbox((item) => item.refId === id && item.kind === "review", { outcome: decision });
+		settleEvidence(id);
 		const delivered = sendToSession(review.sessionId, {
 			type: "review_decision",
 			reviewId: id,
@@ -945,8 +1027,7 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 	route("GET", "/api/health", () => ({ ok: true, version: HUB_VERSION, build: BUILD, pid: process.pid }));
 
 	route("GET", "/api/state", () => ({
-		...store.snapshot(),
-		reviews: store.all("reviews").map((r) => publicView("reviews", r)),
+		...store.publicSnapshot(),
 		config,
 		hub: { version: HUB_VERSION, pid: process.pid, platform: process.platform, dir: HUB_DIR, gh: ghAvailable() },
 	}));
@@ -1646,11 +1727,13 @@ export function createHub({ port = PORT, stateFile, silent = false, openBrowserF
 	function close() {
 		closing = true;
 		clearInterval(tickTimer);
+		clearTimeout(heldTimer);
 		knowledge.close();
 		clearTimeout(prTimer);
 		clearInterval(pruneTimer);
 		for (const timer of offlineTimers.values()) clearTimeout(timer);
 		for (const child of runningTests.values()) child.kill();
+		for (const slot of sandboxes.values()) slot.running?.controller.abort();
 		for (const set of channels.values()) for (const res of set) res.end();
 		for (const res of browsers) res.end();
 		store.flush();

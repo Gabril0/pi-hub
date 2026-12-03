@@ -114,3 +114,49 @@ export function sandboxOverlay(reviews, review) {
 	for (const item of chain) files.set(item.absPath, item.revisions?.at(-1)?.content ?? "");
 	return [...files.entries()].map(([absPath, content]) => ({ absPath, content }));
 }
+
+export function newestPending(reviews, sessionId) {
+	return reviews
+		.filter((item) => item.sessionId === sessionId && ["pending", "thinking", "buffered"].includes(item.status) && !item.snippetOnly)
+		.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0];
+}
+
+const TEST_FILE = /(^|\/)(test_[^/]+\.py|[^/]+_test\.py|[^/]+\.(test|spec)\.[cm]?[jt]sx?)$/i;
+const JS_SOURCE = /\.[cm]?[jt]sx?$/i;
+
+function testCandidates(rel) {
+	const slash = rel.lastIndexOf("/");
+	const dir = slash === -1 ? "" : rel.slice(0, slash + 1);
+	const file = rel.slice(slash + 1);
+	const dot = file.indexOf(".");
+	const stem = dot === -1 ? file : file.slice(0, dot);
+	const ext = dot === -1 ? "" : file.slice(dot);
+	if (/\.py$/i.test(rel)) return [`${dir}test_${stem}.py`, `${dir}${stem}_test.py`, `tests/test_${stem}.py`, `test/test_${stem}.py`];
+	if (!JS_SOURCE.test(rel)) return [];
+	return [`${dir}${stem}.test${ext}`, `${dir}${stem}.spec${ext}`, `${dir}__tests__/${stem}.test${ext}`, `test/${stem}.test${ext}`, `tests/${stem}.test${ext}`];
+}
+
+export function focusCommand(command, changed, exists = () => false) {
+	const text = String(command ?? "").trim();
+	const paths = [...new Set(changed.map((path) => String(path).replace(/\\/g, "/")))];
+	if (!text || !paths.length) return undefined;
+	const cargo = /\bcargo\s+(nextest\s+run|test)\b/.exec(text);
+	if (cargo) {
+		const stems = [...new Set(paths.filter((p) => /\.rs$/i.test(p)).map((p) => p.split("/").pop().replace(/\.rs$/i, "")).filter((stem) => !["mod", "lib", "main", "build"].includes(stem)))];
+		if (stems.length !== paths.length || !stems.length) return undefined;
+		if (cargo[1] === "test" && stems.length !== 1) return undefined;
+		return { command: `${text} ${stems.join(" ")}`, focus: stems };
+	}
+	const runner = /\b(vitest|jest|pytest)\b/.test(text) ? "append" : /\bnode\s+(?:[^|&;]*\s)?--test\b/.test(text) ? "node" : undefined;
+	if (!runner) return undefined;
+	const files = [];
+	for (const path of paths) {
+		const found = TEST_FILE.test(path) ? [path] : testCandidates(path).filter((candidate) => exists(candidate));
+		if (!found.length) return undefined;
+		files.push(...found);
+	}
+	const unique = [...new Set(files)];
+	if (runner === "append") return { command: `${text} ${unique.join(" ")}`, focus: unique };
+	const base = text.replace(/(--test)(\s+(?!-)[^\s|&;]+)+\s*$/, "$1");
+	return { command: `${base} ${unique.join(" ")}`, focus: unique };
+}

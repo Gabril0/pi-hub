@@ -29,6 +29,7 @@ function withDefaults(config) {
 	base.budget = { perRun: 0, stop: false, ...(base.budget ?? {}) };
 	base.stallMinutes ??= 10;
 	base.review.testTimeoutSeconds ??= 300;
+	base.review.testConcurrency ??= 1;
 	base.review.earnedTrust = { enabled: false, maxLines: 20, ...(base.review.earnedTrust ?? {}) };
 	return base;
 }
@@ -180,6 +181,7 @@ export function SettingsView() {
 			payload.budget.perRun = Math.max(0, Number(payload.budget.perRun) || 0);
 			payload.stallMinutes = Math.max(1, Number(payload.stallMinutes) || 10);
 			payload.review.testTimeoutSeconds = Math.max(10, Number(payload.review.testTimeoutSeconds) || 300);
+			payload.review.testConcurrency = Math.max(1, Number(payload.review.testConcurrency) || 1);
 			payload.review.earnedTrust.maxLines = Math.max(1, Number(payload.review.earnedTrust.maxLines) || 20);
 			const { config } = await api("PUT", "/api/config", { ...(state.config ?? {}), ...payload });
 			state.config = config;
@@ -254,6 +256,8 @@ export function SettingsView() {
 				<${Switch} on=${draft.review.adaptiveBuffer !== false} onChange=${(v) => update((d) => (d.review.adaptiveBuffer = v))} label="Set how far ahead each agent works from how often you approve it" />
 				<${Switch} on=${draft.review.testEvidence !== false} onChange=${(v) => update((d) => (d.review.testEvidence = v))} label="Run the tests on every change in a sandbox before you review it" />
 				<${NumberField} label="Sandbox test time limit" value=${draft.review.testTimeoutSeconds} min=${10} suffix="seconds" onChange=${(v) => update((d) => (d.review.testTimeoutSeconds = v))} />
+				<${NumberField} label="Sandbox test runs at once, across all repos" value=${draft.review.testConcurrency} min=${1} suffix="runs" onChange=${(v) => update((d) => (d.review.testConcurrency = v))} />
+				<${Switch} on=${draft.review.focusedTests === true} onChange=${(v) => update((d) => (d.review.focusedTests = v))} label="Only run the tests next to the changed files, when the test runner allows it" />
 				<${Switch} on=${Boolean(draft.review.earnedTrust?.enabled)} onChange=${(v) => update((d) => (d.review.earnedTrust = { ...d.review.earnedTrust, enabled: v }))} label="Earned trust: auto-approve small, low-risk changes whose tests pass, from agents you approve 90% of the time" />
 				<${NumberField} label="Earned trust: largest change" value=${draft.review.earnedTrust?.maxLines ?? 20} min=${1} suffix="lines" onChange=${(v) => update((d) => (d.review.earnedTrust = { ...d.review.earnedTrust, maxLines: v }))} />
 				<${Switch} on=${draft.review.explainDiagrams !== false} onChange=${(v) => update((d) => (d.review.explainDiagrams = v))} label="Draw a Mermaid diagram explaining complex changes" />

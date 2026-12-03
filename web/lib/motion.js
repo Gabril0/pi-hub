@@ -51,6 +51,21 @@ let verdict = null;
 let calmUntil = 0;
 let hovered = { control: null, surface: null };
 let revealer = null;
+let userActedAt = 0;
+let quiet = false;
+
+export function liveUpdate(work) {
+	quiet = performance.now() - userActedAt > 1500;
+	try {
+		work();
+	} finally {
+		quiet = false;
+	}
+}
+
+function acted() {
+	userActedAt = performance.now();
+}
 
 export function still() {
 	return calm.matches || document.hidden;
@@ -292,7 +307,7 @@ function enterPage(page) {
 }
 
 function capture() {
-	if (snapshot || !appRoot || still() || performance.now() < skipUntil) return;
+	if (quiet || snapshot || !appRoot || still() || performance.now() < skipUntil) return;
 	const started = performance.now();
 	const rects = new Map();
 	const keys = new Map();
@@ -558,19 +573,13 @@ function play(records) {
 	flush();
 }
 
-function refreshPointer(slot, el, event) {
-	if (!el) return;
+function refreshPointer(el, event) {
+	if (!el?.matches(MAGNETIC)) return;
 	const box = el.getBoundingClientRect();
 	const x = event.clientX - box.left;
 	const y = event.clientY - box.top;
-	const previous = hovered[slot] === el ? el.motionPointer : null;
-	el.motionPointer = { x, y };
-	setVar(el, "--lx", x, { unit: "px", rate: RATE.snap, eps: 0.5, from: isMoving(el, "--lx") ? undefined : (previous?.x ?? x) });
-	setVar(el, "--ly", y, { unit: "px", rate: RATE.snap, eps: 0.5, from: isMoving(el, "--ly") ? undefined : (previous?.y ?? y) });
-	if (el.matches(MAGNETIC)) {
-		move(el, "mx", clamp((x - box.width / 2) * 0.1, -3, 3), { rate: RATE.quick });
-		move(el, "my", clamp((y - box.height / 2) * 0.16, -2, 2), { rate: RATE.quick });
-	}
+	move(el, "mx", clamp((x - box.width / 2) * 0.1, -3, 3), { rate: RATE.quick });
+	move(el, "my", clamp((y - box.height / 2) * 0.16, -2, 2), { rate: RATE.quick });
 }
 
 function hoverIn(el) {
@@ -599,7 +608,7 @@ function onPointerMove(event) {
 	};
 	for (const [slot, selector] of [["control", CONTROL], ["surface", SURFACE]]) {
 		const el = pick(selector);
-		refreshPointer(slot, el, event);
+		refreshPointer(el, event);
 		if (el === hovered[slot]) continue;
 		if (hovered[slot]) hoverOut(hovered[slot]);
 		if (el) hoverIn(el);
@@ -624,13 +633,11 @@ function release() {
 }
 
 function onPointerDown(event) {
+	acted();
 	lastPoint = { x: event.clientX, y: event.clientY, at: performance.now() };
 	const el = event.target.closest?.(CONTROL);
 	if (!el || el.disabled || el.matches(".gnode")) return;
 	pressed = el;
-	const box = el.getBoundingClientRect();
-	el.style.setProperty("--lx", `${event.clientX - box.left}px`);
-	el.style.setProperty("--ly", `${event.clientY - box.top}px`);
 	move(el, "press", el.matches(".nav-item,.list-row") ? 0.985 : 0.955, { rate: RATE.snap });
 	setVar(el, "--p", 1, { rate: RATE.snap, initial: 0 });
 }
@@ -800,6 +807,7 @@ export function installMotion(root) {
 	new MutationObserver(play).observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"], attributeOldValue: true });
 	addEventListener("pointermove", onPointerMove, { passive: true });
 	addEventListener("pointerdown", onPointerDown, { passive: true, capture: true });
+	addEventListener("keydown", acted, { passive: true, capture: true });
 	addEventListener("pointerup", release, { passive: true });
 	addEventListener("pointercancel", release, { passive: true });
 	addEventListener("wheel", onWheel, { passive: false });

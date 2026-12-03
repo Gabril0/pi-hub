@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { runInSandbox } from "../hub/sandbox.mjs";
-import { approvalStats, bufferDepth, doneGate, earnsTrust, needsYou, rankNotes, repeatedFailure, reviewRisk, sandboxOverlay, trustActive } from "../hub/workflow.mjs";
+import { disposeSandbox, runInSandbox, sandboxPath } from "../hub/sandbox.mjs";
+import { approvalStats, bufferDepth, doneGate, earnsTrust, needsYou, rankNotes, repeatedFailure, reviewRisk, sandboxOverlay, trustActive, focusCommand, newestPending } from "../hub/workflow.mjs";
 
 const review = (fields) => ({ path: "src/a.ts", oldContent: "a\n", stats: { added: 2, removed: 1 }, revisions: [{ content: "b\n" }], ...fields });
 const decided = (status, n, extra = {}) => Array.from({ length: n }, (_, i) => ({ sessionId: "s1", status, decidedAt: i, ...extra }));
@@ -80,7 +80,37 @@ test("the sandbox runs tests against a proposed change without touching the repo
 	assert.match(bad.output, /adds/);
 	assert.equal(readFileSync(join(repo, "math.mjs"), "utf8"), "export const add = (a, b) => a + b;\n");
 	assert.ok(existsSync(join(repo, "node_modules", "dep", "index.mjs")), "dependencies survive the cleanup");
-	assert.equal(execFileSync("git", ["worktree", "list"], { cwd: repo, encoding: "utf8" }).trim().split("\n").length, 1);
+	assert.equal(execFileSync("git", ["worktree", "list"], { cwd: repo, encoding: "utf8" }).trim().split("\n").length, 2, "one sandbox worktree is kept and reused");
+	assert.equal(existsSync(join(sandboxPath(repo), "extra.txt")), true);
 	const slow = await runInSandbox({ repoRoot: repo, command: 'node -e "setTimeout(() => {}, 20000)"', timeoutMs: 500 });
 	assert.equal(slow.timedOut, true);
+	const controller = new AbortController();
+	const started = Date.now();
+	const cancelled = runInSandbox({ repoRoot: repo, command: 'node -e "setTimeout(() => {}, 20000)"', signal: controller.signal });
+	setTimeout(() => controller.abort(), 300);
+	assert.equal((await cancelled).cancelled, true);
+	assert.ok(Date.now() - started < 10_000);
+	await disposeSandbox(repo);
+	assert.ok(existsSync(join(repo, "node_modules", "dep", "index.mjs")), "dependencies survive disposing the sandbox");
+	assert.equal(execFileSync("git", ["worktree", "list"], { cwd: repo, encoding: "utf8" }).trim().split("\n").length, 1);
+});
+
+test("focused test commands map changed files to the tests next to them, and only the newest pending change is tested", () => {
+	const present = new Set(["src/math.test.ts", "tests/test_calc.py", "test/store.test.mjs"]);
+	const exists = (path) => present.has(path);
+	assert.equal(focusCommand("npx vitest run", ["src/math.ts"], exists).command, "npx vitest run src/math.test.ts");
+	assert.equal(focusCommand("node --test test/*.test.mjs", ["test/store.test.mjs"], exists).command, "node --test test/store.test.mjs");
+	assert.equal(focusCommand("pytest -q", ["calc.py"], exists).command, "pytest -q tests/test_calc.py");
+	assert.equal(focusCommand("cargo test", ["src/parity.rs"], exists).command, "cargo test parity");
+	assert.equal(focusCommand("cargo test", ["src/a.rs", "src/b.rs"], exists), undefined);
+	assert.equal(focusCommand("npm test", ["src/math.ts"], exists), undefined);
+	assert.equal(focusCommand("npx vitest run", ["src/other.ts"], exists), undefined);
+	const reviews = [
+		{ id: "a", sessionId: "s", status: "approved", createdAt: 5 },
+		{ id: "b", sessionId: "s", status: "pending", createdAt: 2 },
+		{ id: "c", sessionId: "s", status: "buffered", createdAt: 3 },
+		{ id: "d", sessionId: "t", status: "pending", createdAt: 9 },
+	];
+	assert.equal(newestPending(reviews, "s").id, "c");
+	assert.equal(newestPending(reviews, "x"), undefined);
 });

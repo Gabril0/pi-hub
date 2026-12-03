@@ -42,6 +42,7 @@ function Digest({ state }) {
 }
 
 function ResultRow({ result, active }) {
+	const tasks = useStore().tasks;
 	const session = sessionOf(result.sessionId);
 	return html`<div class=${`list-row ${active ? "active" : ""}`} style=${`--c:${colorOf(session)}`} onClick=${() => navigate(`#/results/${encodeURIComponent(result.id)}`)}>
 		<div class="accent-bar"></div>
@@ -59,7 +60,7 @@ function ResultRow({ result, active }) {
 				${result.turns != null ? html`<span>↻ ${result.turns} turns</span>` : null}
 				${result.cost ? html`<span>${money(result.cost)}</span>` : null}
 				${result.files?.length ? html`<span>✎ ${result.files.length} files</span>` : null}
-				${result.taskId ? html`<span title="Task">☐ ${excerpt(useStore().tasks.get(result.taskId)?.title ?? "task", 30)}</span>` : null}
+				${result.taskId ? html`<span title="Task">☐ ${excerpt(tasks.get(result.taskId)?.title ?? "task", 30)}</span>` : null}
 			</div>
 		</div>
 	</div>`;

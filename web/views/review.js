@@ -464,7 +464,7 @@ export function RiskPill({ risk }) {
 
 export function EvidenceIcon({ evidence }) {
 	if (!evidence || evidence.status === "skipped") return null;
-	const label = { queued: "tests queued", running: "testing…", passed: "tests pass", failed: "tests fail", error: "test run failed" }[evidence.status] ?? evidence.status;
+	const label = { queued: "tests queued", running: "testing…", covered: "tested with newer", passed: evidence.scope === "focused" ? "focused tests pass" : "tests pass", failed: "tests fail", error: "test run failed" }[evidence.status] ?? evidence.status;
 	return html`<span class=${`pill evidence-pill ev-${evidence.status}`} title=${evidence.command ?? ""}>${evidence.status === "passed" ? "✓" : evidence.status === "failed" ? "✗" : "◌"} ${label}</span>`;
 }
 
@@ -475,13 +475,14 @@ function EvidenceBar({ evidence }) {
 	const counts = summary ? `${summary.passed} passed${summary.failed ? `, ${summary.failed} failing` : ""}` : "";
 	const text = {
 		queued: "Waiting for a sandbox to test this change…",
+		covered: "This agent has a newer change waiting. It is tested together with this one, and the result lands here too.",
 		running: "Running the tests against this change in a sandbox…",
-		passed: `Tests pass with this change${counts ? `: ${counts}` : ""}`,
+		passed: `${evidence.scope === "focused" ? "The tests next to this change pass" : "Tests pass with this change"}${counts ? `: ${counts}` : ""}${evidence.coveredBy ? " (tested together with this agent’s newer change)" : ""}`,
 		failed: `Tests fail with this change${counts ? `: ${counts}` : ""}${evidence.timedOut ? " (timed out)" : ""}`,
 		error: `Could not test this change: ${evidence.error ?? "unknown error"}`,
 	}[evidence.status];
 	return html`<div class=${`evidence-bar ev-${evidence.status}`}>
-		<span class="evidence-mark">${evidence.status === "passed" ? "✓" : evidence.status === "failed" ? "✗" : evidence.status === "error" ? "!" : html`<span class="spinner"></span>`}</span>
+		<span class="evidence-mark">${evidence.status === "passed" ? "✓" : evidence.status === "failed" ? "✗" : evidence.status === "error" ? "!" : evidence.status === "covered" ? "↷" : html`<span class="spinner"></span>`}</span>
 		<span>${text}</span>
 		${evidence.newFailures?.length ? html`<span class="tiny">new: ${evidence.newFailures.slice(0, 4).join(", ")}</span>` : null}
 		<span class="spacer"></span>

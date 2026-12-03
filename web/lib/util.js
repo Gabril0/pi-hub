@@ -167,8 +167,8 @@ export function LineStats({ stats, class: cls = "" }) {
 	return html`<span class=${`line-stats ${cls}`}><span class="plus">+<${TweenText} value=${stats.added ?? 0} /></span><span class="minus">−<${TweenText} value=${stats.removed ?? 0} /></span></span>`;
 }
 
-export function MonoBadge({ session, large = false }) {
-	const busy = session?.status === "working";
+export function MonoBadge({ session, large = false, live = large }) {
+	const busy = live && session?.status === "working";
 	const letter = sessionName(session).trim().charAt(0) || "?";
 	return html`<span class=${`mono-badge ${large ? "lg" : ""} ${busy ? "pulse" : ""} ${session?.online === false ? "dim" : ""}`} style=${`--c:${colorOf(session)}`}>${letter}</span>`;
 }
@@ -182,7 +182,7 @@ export function SessionChip({ session, id, on, onClick, showStatus = false, stat
 		onClick=${onClick}
 		title=${`${sessionName(s)} · ${s.color?.name ?? ""} · ${s.cwd ?? ""}`}
 	>
-		<${MonoBadge} session=${s} />
+		<${MonoBadge} session=${s} live=${showStatus} />
 		${sessionName(s)} ${showStatus ? html`<span class="faint tiny">${s.status}</span>` : null}
 	</button>`;
 }

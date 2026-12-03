@@ -36,6 +36,8 @@ export const DEFAULT_CONFIG = {
 		adaptiveBuffer: true,
 		testEvidence: true,
 		testTimeoutSeconds: 300,
+		testConcurrency: 1,
+		focusedTests: false,
 		earnedTrust: { enabled: false, maxLines: 20, minDecisions: 8, minRate: 0.9 },
 	},
 	budget: { perRun: 0, stop: false },
