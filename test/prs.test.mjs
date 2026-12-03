@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { toPr } from "../hub/github.mjs";
-import { activeFilterCount, ageLabel, ageTone, attentionReasons, daysOpen, groupPrs, matchesFilters, needsAttention, prStatus, quickCounts, sortPrs } from "../web/lib/prs.js";
+import { activeFilterCount, ageLabel, ageTone, attentionReasons, daysOpen, groupByTask, groupPrs, matchesFilters, needsAttention, prStatus, quickCounts, sortPrs } from "../web/lib/prs.js";
 
 const DAY = 86400000;
 const NOW = Date.parse("2026-12-03T12:00:00Z");
@@ -86,4 +86,28 @@ test("sorting puts broken PRs first, then stale, then ready, and groups split th
 	assert.deepEqual(sortPrs(prs, "oldest", { staleDays: 7, now: NOW })[0].number, 3);
 	const groups = groupPrs(prs, { staleDays: 7, now: NOW });
 	assert.deepEqual([groups.attention.length, groups.active.length, groups.done.length], [2, 2, 1]);
+});
+
+test("grouping by task puts active tasks first, busiest first, and PRs without a task last", () => {
+	const tasks = new Map([
+		["t1", { id: "t1", title: "Release SDK", status: "done" }],
+		["t2", { id: "t2", title: "Bump api", status: "doing" }],
+		["t3", { id: "t3", title: "Badge", status: "doing" }],
+		["t4", { id: "t4", title: "Staging", status: "todo" }],
+	]);
+	const prs = [
+		pr({ number: 1, taskId: "t1", state: "MERGED" }),
+		pr({ number: 2, taskId: "t2" }),
+		pr({ number: 3, taskId: "t3", checksState: "failed" }),
+		pr({ number: 4, taskId: "t3", state: "CLOSED" }),
+		pr({ number: 5, taskId: "t4" }),
+		pr({ number: 6 }),
+		pr({ number: 7, taskId: "gone" }),
+	];
+	const groups = groupByTask(prs, tasks, { staleDays: 7, now: NOW });
+	assert.deepEqual(groups.map((g) => g.key), ["t3", "t2", "t4", "t1", ""]);
+	assert.deepEqual(groups[0].prs.map((p) => p.number), [3, 4]);
+	assert.deepEqual([groups[0].attention, groups[0].active], [1, 1]);
+	assert.deepEqual(groups.at(-1).prs.map((p) => p.number), [6, 7]);
+	assert.equal(activeFilterCount({ group: "task", sort: "oldest" }), 0);
 });

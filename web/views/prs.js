@@ -1,6 +1,6 @@
 import { html, useState } from "../vendor/preact-htm.js";
 import { api, useStore } from "../lib/store.js";
-import { CI_STATES, DEFAULT_FILTERS, QUICK, REVIEW_STATES, SORTS, STATUSES, activeFilterCount, ageLabel, ageTone, agentsOf, attentionReasons, daysOpen, groupPrs, matchesFilters, prStatus, quickCounts, sortPrs } from "../lib/prs.js";
+import { CI_STATES, DEFAULT_FILTERS, GROUPS, QUICK, REVIEW_STATES, SORTS, STATUSES, activeFilterCount, ageLabel, ageTone, agentsOf, attentionReasons, daysOpen, groupByTask, groupPrs, matchesFilters, prStatus, quickCounts, sortPrs } from "../lib/prs.js";
 import { Chevron, Empty, SessionChip, colorOf, navigate, sessionName, timeAgo, useTick } from "../lib/util.js";
 
 const FILTER_KEY = "pi-hub-pr-filters";
@@ -123,18 +123,42 @@ function Select({ label, value, options, onChange, all }) {
 	</label>`;
 }
 
-function Group({ title, tone, prs, staleDays, tasks, collapsible = false }) {
+function Group({ title, tone, prs, staleDays, tasks, collapsible = false, extra = null, task }) {
 	const [expanded, setExpanded] = useState(false);
 	const open = !collapsible || expanded;
 	if (!prs.length) return null;
-	return html`<section class="pr-group">
-		<button class=${`pr-group-head tone-${tone}`} disabled=${!collapsible} onClick=${() => setExpanded(!expanded)}>
-			<span>${title}</span>
-			<span class="pr-group-n">${prs.length}</span>
-			<${Chevron} open=${open} />
-		</button>
-		${open ? html`<div class="grid cards">${prs.map((pr) => html`<${PrCard} key=${pr.id} pr=${pr} staleDays=${staleDays} task=${pr.taskId ? tasks.get(pr.taskId) : undefined} />`)}</div>` : null}
+	return html`<section class=${`pr-group${task !== undefined ? " pr-task-group" : ""}`} data-group=${task?.id ?? (task === null ? "none" : title)}>
+		<div class="row wrap" style="gap:10px">
+			<button class=${`pr-group-head tone-${tone}`} disabled=${!collapsible} onClick=${() => setExpanded(!expanded)}>
+				<span>${title}</span>
+				<span class="pr-group-n">${prs.length}</span>
+				<${Chevron} open=${open} />
+			</button>
+			${extra}
+		</div>
+		${open ? html`<div class="grid cards">${prs.map((pr) => html`<${PrCard} key=${pr.id} pr=${pr} staleDays=${staleDays} task=${task === undefined && pr.taskId ? tasks.get(pr.taskId) : undefined} />`)}</div>` : null}
 	</section>`;
+}
+
+const TASK_TONE = { doing: "accent", review: "warn", todo: "", done: "ok" };
+
+function TaskGroup({ group, staleDays, tasks }) {
+	const { task, prs, attention, active } = group;
+	const summary = [`${active} open`, attention ? `${attention} need attention` : "", prs.length > active ? `${prs.length - active} merged or closed` : ""].filter(Boolean).join(" · ");
+	const extra = html`${task ? html`<span class=${`pill ${TASK_TONE[task.status] ?? ""}`}>${task.status}</span>` : null}
+		<span class="tiny muted">${summary}</span>
+		${task?.owner ? html`<${SessionChip} id=${task.owner} onClick=${() => navigate(`#/agents/${encodeURIComponent(task.owner)}`)} />` : null}
+		${task ? html`<a class="tiny link-btn" href="#/tasks">open task ↗</a>` : null}`;
+	return html`<${Group}
+		title=${task ? `☐ ${task.title}` : "No task"}
+		tone=${attention ? "bad" : task ? "task" : "done"}
+		prs=${prs}
+		staleDays=${staleDays}
+		tasks=${tasks}
+		task=${task ?? null}
+		collapsible=${task?.status === "done" && !active}
+		extra=${extra}
+	/>`;
 }
 
 export function PrsView() {
@@ -161,6 +185,8 @@ export function PrsView() {
 	const agents = [...new Set(all.flatMap(agentsOf))].map((id) => ({ key: id, label: sessionName(state.sessions.get(id) ?? { id }) }));
 	const filtered = activeFilterCount(filters);
 	const groups = groupPrs(shown, { staleDays });
+	const taskGroups = filters.group === "task" ? groupByTask(shown, state.tasks, { staleDays }) : [];
+	const clearFilters = () => setFilters({ ...DEFAULT_FILTERS, sort: filters.sort, group: filters.group });
 
 	const refresh = async () => {
 		setBusy(true);
@@ -181,9 +207,13 @@ export function PrsView() {
 		if (!all.length) return html`<${Empty} icon="⑂" title="No pull requests yet">PRs for branches your online agents are working on show up here automatically.<//>`;
 		if (!shown.length)
 			return html`<${Empty} icon="⌕" title="No pull requests match these filters">
-				<button class="btn" onClick=${() => setFilters({ ...DEFAULT_FILTERS, sort: filters.sort })}>Clear filters</button>
+				<button class="btn" onClick=${clearFilters}>Clear filters</button>
 			<//>`;
-		if (filters.sort !== "attention") return html`<div class="grid cards">${shown.map((pr) => html`<${PrCard} key=${pr.id} pr=${pr} staleDays=${staleDays} task=${pr.taskId ? state.tasks.get(pr.taskId) : undefined} />`)}</div>`;
+		if (filters.group === "task")
+			return html`<div class="col" style="gap:18px">
+				${taskGroups.map((g) => html`<${TaskGroup} key=${g.key || "none"} group=${g} staleDays=${staleDays} tasks=${state.tasks} />`)}
+			</div>`;
+		if (filters.group === "none") return html`<div class="grid cards">${shown.map((pr) => html`<${PrCard} key=${pr.id} pr=${pr} staleDays=${staleDays} task=${pr.taskId ? state.tasks.get(pr.taskId) : undefined} />`)}</div>`;
 		return html`<div class="col" style="gap:18px">
 			<${Group} title="Needs attention" tone="bad" prs=${groups.attention} staleDays=${staleDays} tasks=${state.tasks} />
 			<${Group} title="In progress" tone="ok" prs=${groups.active} staleDays=${staleDays} tasks=${state.tasks} />
@@ -222,8 +252,14 @@ export function PrsView() {
 				</div>
 				<div class="row tiny muted pr-showing">
 					<span>Showing ${shown.length} of ${all.length}</span>
-					${filtered ? html`<button class="link-btn" onClick=${() => setFilters({ ...DEFAULT_FILTERS, sort: filters.sort })}>clear ${filtered} ${filtered === 1 ? "filter" : "filters"}</button>` : null}
+					${filtered ? html`<button class="link-btn" onClick=${clearFilters}>clear ${filtered} ${filtered === 1 ? "filter" : "filters"}</button>` : null}
 					<span class="spacer"></span>
+					<label class="row pr-sort">
+						<span>Group by</span>
+						<select class="input" aria-label="Group by" value=${filters.group} onChange=${(e) => setFilters({ group: e.target.value })}>
+							${GROUPS.map((g) => html`<option value=${g.key}>${g.label}</option>`)}
+						</select>
+					</label>
 					<label class="row pr-sort">
 						<span>Sort</span>
 						<select class="input" aria-label="Sort" value=${filters.sort} onChange=${(e) => setFilters({ sort: e.target.value })}>

@@ -36,7 +36,15 @@ export const QUICK = [
 	{ key: "stale", label: "Stale", tone: "warn" },
 ];
 
-export const DEFAULT_FILTERS = { text: "", status: "active", ci: "", review: "", agent: "", repo: "", quick: "", sort: "attention" };
+export const GROUPS = [
+	{ key: "status", label: "Status" },
+	{ key: "task", label: "Task" },
+	{ key: "none", label: "Nothing" },
+];
+
+export const VIEW_KEYS = ["sort", "group"];
+
+export const DEFAULT_FILTERS = { text: "", status: "active", ci: "", review: "", agent: "", repo: "", quick: "", sort: "attention", group: "status" };
 
 export function prStatus(pr) {
 	if (pr.state === "MERGED") return "merged";
@@ -168,7 +176,7 @@ export function quickCounts(prs, { staleDays = 7, now = Date.now() } = {}) {
 }
 
 export function activeFilterCount(filters) {
-	return Object.entries({ ...DEFAULT_FILTERS, ...filters }).filter(([key, value]) => key !== "sort" && value !== DEFAULT_FILTERS[key]).length;
+	return Object.entries({ ...DEFAULT_FILTERS, ...filters }).filter(([key, value]) => !VIEW_KEYS.includes(key) && value !== DEFAULT_FILTERS[key]).length;
 }
 
 export function groupPrs(prs, { staleDays = 7, now = Date.now() } = {}) {
@@ -179,4 +187,19 @@ export function groupPrs(prs, { staleDays = 7, now = Date.now() } = {}) {
 		else groups.active.push(pr);
 	}
 	return groups;
+}
+
+const TASK_RANK = { doing: 0, review: 1, todo: 2, done: 3 };
+
+export function groupByTask(prs, tasks, { staleDays = 7, now = Date.now() } = {}) {
+	const byKey = new Map();
+	for (const pr of prs) {
+		const task = pr.taskId ? tasks.get(pr.taskId) : undefined;
+		const key = task ? task.id : "";
+		if (!byKey.has(key)) byKey.set(key, { key, task, prs: [] });
+		byKey.get(key).prs.push(pr);
+	}
+	const groups = [...byKey.values()].map((group) => ({ ...group, attention: group.prs.filter((pr) => needsAttention(pr, staleDays, now)).length, active: group.prs.filter(isActive).length }));
+	const finished = (group) => (!group.task ? 2 : group.task.status === "done" ? 1 : 0);
+	return groups.sort((a, b) => finished(a) - finished(b) || b.attention - a.attention || (TASK_RANK[a.task?.status] ?? 2) - (TASK_RANK[b.task?.status] ?? 2) || String(a.task?.title ?? "").localeCompare(String(b.task?.title ?? "")));
 }

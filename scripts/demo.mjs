@@ -143,8 +143,11 @@ const t2 = await call("POST", "/api/tasks", { title: "Bump api to SDK 4f2c9e1", 
 const t3 = await call("POST", "/api/tasks", { title: "Discount badge on invoices", status: "doing", owner: "demo-web", deps: [t1.task.id] });
 hub.store.patch("prs", "pr_acme/orders-api#214", { taskId: t2.task.id });
 hub.store.patch("prs", "pr_acme/storefront#77", { taskId: t3.task.id });
+hub.store.patch("prs", "pr_acme/storefront#58", { taskId: t3.task.id });
+hub.store.patch("prs", "pr_acme/orders-api#205", { taskId: t1.task.id });
 await call("POST", "/api/tasks", { title: "Re-pin web to merged SDK rev", status: "todo", deps: [t2.task.id, t3.task.id] });
-await call("POST", "/api/tasks", { title: "Enable retries in staging", status: "todo", deps: [t3.task.id] });
+const t5 = await call("POST", "/api/tasks", { title: "Enable retries in staging", status: "todo", deps: [t3.task.id] });
+hub.store.patch("prs", "pr_acme/platform-infra#318", { taskId: t5.task.id });
 
 function scriptedChat(content, text) {
 	const lines = content.split("\n");

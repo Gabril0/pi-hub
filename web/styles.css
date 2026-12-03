@@ -2851,3 +2851,20 @@ button.evidence:hover {
 .pr-group-head:disabled {
 	cursor: default;
 }
+.pr-group-head.tone-task {
+	--t: var(--accent-hi);
+}
+.pr-task-group .pr-group-head {
+	text-transform: none;
+	letter-spacing: 0;
+	font-size: 14px;
+	color: var(--ink);
+}
+.pr-task-group {
+	padding-top: 12px;
+	border-top: 1px solid var(--border);
+}
+.pr-task-group:first-child {
+	padding-top: 0;
+	border-top: none;
+}
